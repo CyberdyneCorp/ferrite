@@ -1,0 +1,47 @@
+//! Designs without inputs, whose outputs must become the right constants.
+
+#![allow(clippy::expect_used, reason = "a failure is the result of the test")]
+
+use ferrite_synth::{Net, Options, Target, compile, synthesize};
+
+/// The value of the only output, with the highest bit first.
+fn output(source: &str) -> String {
+    let files = vec![("test.v".to_owned(), source.to_owned())];
+    let compiled = compile(files, &Options { top: None, defines: &[], include: &|_| None });
+    let module = compiled.module.expect("the source has no errors");
+    let result = synthesize(module, &Target::Luts(4), &mut |_| {}).expect("the design is valid");
+    let port = &result.netlist.ports[0];
+    let digit = |net: &Net| match net {
+        Net::Constant(bit) => char::from(b'0' + u8::from(*bit)),
+        Net::Wire(_) => '?',
+    };
+    port.bits.iter().rev().map(digit).collect()
+}
+
+/// Icarus Verilog gives the same values.
+#[test]
+fn writes_that_begin_before_an_ascending_range() {
+    for (n, expected) in [(0, "0111"), (1, "0011"), (2, "0001"), (3, "0000")] {
+        let source = format!(
+            "module top(output reg [0:3] y); reg [3:0] n;
+             always @* begin n = {n}; y = 4'b1111; y[n -: 4] = 4'b0000; end endmodule"
+        );
+        assert_eq!(output(&source), expected, "n = {n}");
+    }
+}
+
+/// Regression: the whole slice was unknown when it began below the word.
+#[test]
+fn reads_that_begin_below_the_word() {
+    let source = "module top(output [1:0] y); wire [7:0] a = 8'b0000_0011; wire [3:0] n = 1;
+                  wire [3:0] part = a[n -: 4]; assign y = part[3:2]; endmodule";
+    assert_eq!(output(source), "11");
+}
+
+/// Regression: numbers without a size made a complete case look incomplete.
+#[test]
+fn complete_case_with_unsized_numbers() {
+    let source = "module top(output reg [1:0] y); wire [1:0] s = 2;
+                  always @* case (s) 0: y = 3; 1: y = 2; 2: y = 1; 3: y = 0; endcase endmodule";
+    assert_eq!(output(source), "01");
+}

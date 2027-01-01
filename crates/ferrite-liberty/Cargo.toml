@@ -1,0 +1,12 @@
+[package]
+name = "ferrite-liberty"
+description = "Liberty cell library reader for Ferrite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+

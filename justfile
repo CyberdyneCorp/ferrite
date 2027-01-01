@@ -1,0 +1,45 @@
+# Lists the recipes.
+default:
+    @just --list
+
+# Everything that CI checks, except the minimum Rust version.
+ci: format lint test wasm specs equivalence
+
+format:
+    cargo fmt --all --check
+
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+test:
+    cargo test --workspace
+
+# The library must build for browsers, which have no files, clocks or threads.
+wasm:
+    cargo build -p ferrite-synth --target wasm32-unknown-unknown
+
+specs:
+    openspec validate --all --strict
+
+# Proves with Yosys and ABC that the netlists of all test designs are right, and that the proof fails
+# for netlists that are wrong.
+equivalence:
+    cargo build --release
+    python3 tools/equiv.py
+    python3 tools/equiv.py --sabotage --lut 4
+
+# Downloads PicoRV32 and the sky130 library to target/external, and checks their checksums.
+external:
+    python3 tools/fetch.py
+
+# Proves PicoRV32 for LUTs and for sky130.
+picorv32: external
+    cargo build --release
+    python3 tools/equiv.py target/external/picorv32.v --lut 4 6 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*'
+
+# Compares time and results with Yosys.
+bench: external
+    cargo build --release
+    python3 tools/bench.py target/external/picorv32.v --top picorv32
+    python3 tools/bench.py target/external/picorv32.v --top picorv32 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*'
+    python3 tools/bench.py tools/mulbank.v --top mulbank

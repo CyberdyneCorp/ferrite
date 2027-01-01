@@ -1,0 +1,19 @@
+/* A small library for tests. The flip-flops only come with falling or active-low controls in some
+   forms, so that the mapper has to add inverters. */
+library (tiny) {
+  cell (INV)   { area : 1; pin (A) { direction : input; } pin (Y) { direction : output; function : "!A"; } }
+  cell (NAND2) { area : 2; pin (A) { direction : input; } pin (B) { direction : input; } pin (Y) { direction : output; function : "!(A & B)"; } }
+  cell (NOR2)  { area : 2; pin (A) { direction : input; } pin (B) { direction : input; } pin (Y) { direction : output; function : "!(A | B)"; } }
+  cell (AOI21) { area : 3; pin (A) { direction : input; } pin (B) { direction : input; } pin (C) { direction : input; } pin (Y) { direction : output; function : "!((A & B) | C)"; } }
+  cell (XOR2)  { area : 4; pin (A) { direction : input; } pin (B) { direction : input; } pin (Y) { direction : output; function : "A ^ B"; } }
+  cell (MUX2)  { area : 4; pin (A) { direction : input; } pin (B) { direction : input; } pin (S) { direction : input; } pin (Y) { direction : output; function : "(A & !S) | (B & S)"; } }
+  cell (DFF)   { area : 10; ff (IQ, IQN) { clocked_on : "CK"; next_state : "D"; }
+    pin (CK) { direction : input; clock : true; } pin (D) { direction : input; } pin (QN) { direction : output; function : "IQN"; } }
+  cell (DFFR)  { area : 12; ff (IQ, IQN) { clocked_on : "CK"; next_state : "D"; clear : "!RN"; }
+    pin (CK) { direction : input; clock : true; } pin (D) { direction : input; } pin (RN) { direction : input; } pin (Q) { direction : output; function : "IQ"; } }
+
+  cell (DFFE)  { area : 14; ff (IQ, IQN) { clocked_on : "!CKN"; next_state : "(D & !EN) | (IQ & EN)"; }
+    pin (CKN) { direction : input; clock : true; } pin (D) { direction : input; } pin (EN) { direction : input; } pin (Q) { direction : output; function : "IQ"; } }
+  cell (MUX4)  { area : 7; pin (A) { direction : input; } pin (B) { direction : input; } pin (C) { direction : input; } pin (D) { direction : input; }
+    pin (S) { direction : input; } pin (T) { direction : input; } pin (Y) { direction : output; function : "(A & !S & !T) | (B & S & !T) | (C & !S & T) | (D & S & T)"; } }
+}

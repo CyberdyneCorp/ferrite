@@ -1,0 +1,15 @@
+schema: spec-driven
+
+context: |
+  Ferrite is a logic synthesis tool in pure Rust, an alternative to Yosys/ABC, for FPGAs and ASICs.
+  Priority order: runtime at equal quality, then better circuits, then huge designs.
+  Every optimization must preserve function and be checked for equivalence by a tool other than itself.
+  Output must not depend on thread count or on the compute device.
+  The CPU path is the reference; WebGPU is optional and must give bit-identical results.
+  Performance claims need a reproducible benchmark with the machine and tool versions stated.
+
+rules:
+  proposal:
+    - Always state non-goals
+  tasks:
+    - Every task that adds behavior includes its tests
