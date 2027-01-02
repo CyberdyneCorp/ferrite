@@ -76,6 +76,8 @@ jobs:
       - run: python3 tools/fetch.py
         if: matrix.name == 'picorv32'
       - run: python3 tools/test_equiv.py
+      # Without this plugin, the proofs of designs in VHDL would be skipped.
+      - run: yosys -m ghdl -p "help ghdl"
       - run: python3 tools/equiv.py --lut --fpga --clock-gates 1 --jobs 2
       - run: set -f; python3 tools/equiv.py --timeout 300 --jobs 2 ${{ matrix.arguments }}
       - run: sudo apt-get update && sudo apt-get install -y opensta
