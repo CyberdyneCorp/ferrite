@@ -1,0 +1,3 @@
+- [x] 1.1 Forms of comparisons, chosen by target and by other uses
+- [x] 1.2 Property test and a design for the equivalence check
+- [x] 1.3 Documentation

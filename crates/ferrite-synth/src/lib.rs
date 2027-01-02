@@ -28,7 +28,7 @@ pub use ferrite_map::{Cell, CellKind, Net, Netlist};
 pub use ferrite_sim::{CpuSimulator, LevelGraph, MAX_BATCHES, Signature, Simulator};
 pub use ferrite_verilog::{Compiled, Options, compile};
 
-use ferrite_aig::{LowerError, Network, Reads, balance, lower};
+use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{MapError, adapt_flops, map_cells, map_luts};
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
@@ -184,7 +184,7 @@ pub fn synthesize(
         return Err(SynthError::LutSize(size));
     }
     infer_controls(&mut module);
-    let mut network = lower(&module, reads_for(target)).map_err(SynthError::Lower)?;
+    let mut network = lower(&module, style_for(target)).map_err(SynthError::Lower)?;
     drop(module);
     if let Target::Cells(library) = target {
         adapt_flops(&mut network, library);
@@ -214,16 +214,18 @@ pub fn synthesize(
     })
 }
 
-/// The form of reads from memories that gives the smallest result. Measured with memories of 8 to 256
-/// words and with PicoRV32.
-fn reads_for(target: Target<'_>) -> Reads {
-    match target {
-        Target::Cells(_) => Reads::Decoded { index_bits: 5 },
-        Target::Luts(4) => Reads::Decoded { index_bits: 4 },
-        Target::Luts(5) => Reads::Decoded { index_bits: 3 },
-        // A choice of four bits fits into one LUT with 6 inputs.
-        Target::Luts(_) => Reads::Tree,
-    }
+/// The forms of logic that give the smallest result. Measured with memories of 8 to 256 words, with
+/// comparisons of 8 to 64 bits, and with PicoRV32.
+fn style_for(target: Target<'_>) -> Style {
+    let (reads, compare_group) = match target {
+        Target::Cells(_) => (Reads::Decoded { index_bits: 5 }, 2),
+        Target::Luts(4) => (Reads::Decoded { index_bits: 4 }, 2),
+        Target::Luts(5) => (Reads::Decoded { index_bits: 3 }, 2),
+        // One LUT with 6 inputs chooses from four bits, or compares three pairs of bits.
+        Target::Luts(6) => (Reads::Tree, 3),
+        Target::Luts(_) => (Reads::Tree, 2),
+    };
+    Style { reads, compare_group }
 }
 
 fn merge_equal(
