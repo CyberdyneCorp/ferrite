@@ -74,3 +74,10 @@ The option `--fpga` SHALL take `ice40` for iCE40 HX and LP, `ice40up` for iCE40 
 #### Scenario: Period that is too short
 - **WHEN** the longest path takes longer than `--period`
 - **THEN** the program SHALL write the fastest netlist that it found, warn, and exit with status 0
+
+### Requirement: Limit of readers
+`ferrite synth` SHALL accept `--max-fanout` with a number of at least 2 for library cells. With `--for-layout` it SHALL be 10 unless the user gives another one.
+
+#### Scenario: Netlist for layout
+- **WHEN** a design is mapped with `--for-layout`
+- **THEN** no signal other than a clock SHALL drive more than 10 cells

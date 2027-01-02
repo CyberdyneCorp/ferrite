@@ -44,7 +44,7 @@ pub fn improve(
     let stage = families.stage?;
     let mut design = Design::new(netlist, library, conditions.output_load)?;
     let cells = design.nodes.len();
-    let wires = add_buffers(&mut design, stage, library)?;
+    let wires = add_buffers(&mut design, stage, conditions.max_readers, library)?;
     let members = choose_members(&mut design, &families, stage, conditions.period)?;
     let resized = write_back(netlist, &design, &members, cells);
     netlist.wires = wires as u32;

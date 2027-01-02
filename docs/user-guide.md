@@ -25,6 +25,7 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | `--stats FILE` | Cell counts, area, depth, longest path and the time of each step, as JSON |
 | `--output-load PF` | Load of each output in picofarads, for the longest path. Default: four small inverters |
 | `--period NS` | Clock period that is enough, in nanoseconds. Default: as short as possible |
+| `--max-fanout N` | Cells that one signal may drive, except a clock. Default: 10 with `--for-layout`, else any number |
 | `--for-layout` | For placement and routing: no `assign` and no constants, but buffers and cells for them |
 | `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
 | `--no-sweep` | Does not look for equal logic. Faster, but the result is usually larger |

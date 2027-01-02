@@ -81,7 +81,7 @@ fn names(netlist: &Netlist) -> Vec<&str> {
         .collect()
 }
 
-const CONDITIONS: Conditions = Conditions { output_load: 0.01, period: None };
+const CONDITIONS: Conditions = Conditions { output_load: 0.01, period: None, max_readers: None };
 
 #[test]
 fn buffers_share_a_large_load() {
@@ -119,7 +119,12 @@ fn buffers_share_a_large_load() {
 #[test]
 fn only_critical_cells_become_stronger() {
     let mut netlist = fan(3);
-    improve(&mut netlist, &library(), Conditions { output_load: 0.01, period: None }).unwrap();
+    improve(
+        &mut netlist,
+        &library(),
+        Conditions { output_load: 0.01, period: None, max_readers: None },
+    )
+    .unwrap();
     assert_eq!(names(&netlist), ["inv_4", "inv_1", "inv_1", "inv_1"]);
     assert!((netlist.area - 6.0).abs() < 1e-6);
 }
@@ -128,7 +133,7 @@ fn only_critical_cells_become_stronger() {
 fn a_load_limit_counts_more_than_speed() {
     // The load of the outputs is too large for the smallest inverter.
     let mut netlist = fan(1);
-    let conditions = Conditions { output_load: 0.3, period: Some(100.0) };
+    let conditions = Conditions { output_load: 0.3, period: Some(100.0), max_readers: None };
     improve(&mut netlist, &library(), conditions).unwrap();
     assert_eq!(names(&netlist), ["inv_1", "inv_4"]);
     assert_eq!(analyze(&netlist, &library(), conditions).unwrap().overloaded, 0);
@@ -143,11 +148,43 @@ fn outputs_that_share_a_signal_get_buffers() {
     assert!(names(&netlist).contains(&"buf_2"));
 }
 
+/// The largest number of inputs of cells that one signal reaches, and the most buffers between an output and the input.
+fn shape(netlist: &Netlist) -> (usize, usize) {
+    let cells = netlist.cells.iter().filter_map(|cell| match &cell.kind {
+        CellKind::Library { cell, inputs, output } => Some((&**cell, inputs[0].1, output.1)),
+        _ => None,
+    });
+    let cells: Vec<_> = cells.collect();
+    let readers = |wire| cells.iter().filter(|(_, input, _)| *input == wire).count();
+    let most = cells.iter().map(|(_, _, output)| readers(*output)).max().unwrap();
+    let depth = netlist.ports[1].bits.iter().map(|&bit| {
+        let (mut wire, mut buffers) = (bit, 0);
+        while let Some((cell, input, _)) = cells.iter().find(|(_, _, output)| *output == wire) {
+            buffers += usize::from(cell.starts_with("buf"));
+            wire = *input;
+        }
+        buffers
+    });
+    (most, depth.max().unwrap())
+}
+
+#[test]
+fn trees_are_shallow_and_keep_the_limit_of_readers() {
+    let mut netlist = fan(500);
+    let conditions = Conditions { output_load: 0.01, period: None, max_readers: Some(5) };
+    improve(&mut netlist, &library(), conditions).unwrap();
+    let (most, depth) = shape(&netlist);
+    assert!(most <= 5, "{most} readers");
+    // Three levels of five reach 125 groups of four.
+    assert!(depth <= 4, "{depth} buffers in a row");
+}
+
 #[test]
 fn time_to_spare_makes_cells_smaller() {
     let mut netlist = fan(500);
     let area = |period, netlist: &mut Netlist| {
-        improve(netlist, &library(), Conditions { output_load: 0.01, period }).unwrap();
+        improve(netlist, &library(), Conditions { output_load: 0.01, period, max_readers: None })
+            .unwrap();
         netlist.area
     };
     let fast = area(None, &mut netlist);
@@ -157,7 +194,7 @@ fn time_to_spare_makes_cells_smaller() {
 #[test]
 fn a_long_period_needs_no_stronger_cells() {
     let mut netlist = fan(3);
-    let conditions = Conditions { output_load: 0.01, period: Some(5.0) };
+    let conditions = Conditions { output_load: 0.01, period: Some(5.0), max_readers: None };
     let improvement = improve(&mut netlist, &library(), conditions).unwrap();
     assert_eq!((improvement.buffers, improvement.resized), (0, 0));
 }

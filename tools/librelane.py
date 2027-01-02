@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Takes a netlist of Ferrite through LibreLane to a finished sky130 layout, and compares it with that from Yosys.
 
-LibreLane runs in its container, which Docker fetches first. With the design kit this takes about 10 GB in
+LibreLane runs in its container, which Docker fetches first. It optimizes for the typical corner and
+only until the period is met, so a short one shows more about the netlists. With the design kit this takes about 10 GB in
 Docker and below target/. Each layout of PicoRV32 takes about ten minutes, so neither `just ci` nor CI runs this.
 """
 
@@ -18,11 +19,13 @@ IMAGE = "ghcr.io/librelane/librelane:3.1.1"
 LIBERTY = ROOT / "target/external/sky130_fd_sc_hd__tt_025C_1v80.lib"
 # LibreLane's own synthesis, and the checks that read its report.
 SYNTHESIS = ("Yosys.Synthesis", "Checker.YosysUnmappedCells", "Checker.YosysSynthChecks")
-# What counts, with the names that LibreLane gives it. The worst corner counts for the slack.
+# What counts, with the names that LibreLane gives it.
 METRICS = {
     "Cell area, um2": "design__instance__area__stdcell",
     "Wires, um": "route__wirelength",
-    "Setup slack, ns": "timing__setup__ws",
+    "Setup slack in the typical corner, ns": "timing__setup__ws__corner:nom_tt_025C_1v80",
+    "The same between registers, ns": "timing__setup_r2r__ws__corner:nom_tt_025C_1v80",
+    "Setup slack in the slowest corner, ns": "timing__setup__ws",
     "Hold slack, ns": "timing__hold__ws",
     "Power, mW": "power__total",
     "Routing errors": "route__drc_errors",

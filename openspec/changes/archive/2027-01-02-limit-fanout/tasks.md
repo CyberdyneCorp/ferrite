@@ -1,0 +1,3 @@
+- [x] 1.1 Trees level by level
+- [x] 1.2 `--max-fanout`, and 10 for layouts
+- [x] 1.3 Proofs, layouts, tests and documentation
