@@ -42,8 +42,26 @@ are used through Vulkan, Metal or Direct3D 12. `cargo build --release -p ferrite
 
 ## iCE40 FPGAs
 
-`--fpga ice40` uses LUTs, carry chains and flip-flops. There is no block RAM and there are no DSPs yet:
-memories become flip-flops, so only small ones fit.
+`--fpga ice40` uses LUTs, carry chains, flip-flops and block RAM. There are no DSPs yet.
+
+An array uses block RAM if it has at least 256 bits and at most 2048 words, if all writes at one moment go to the
+same element, and if it is only read into registers:
+
+```verilog
+reg [15:0] store [0:255];
+always @(posedge clk) begin
+    if (write) store[write_address] <= data;
+    if (read) result <= store[read_address];
+end
+```
+
+These registers may have an enable, but no reset and no `initial` value. An array that nothing writes needs 1024
+bits. Reads with `assign` do not use block RAM yet, even if the address comes from a register.
+
+If an element is read and written at the same clock edge, Verilog gives the old value. Block RAMs do not promise
+that, so Ferrite adds registers that hold the write back for a cycle. They are left out if reads and writes exclude
+each other, as in `if (write) ... else ...`, or if the array has the attribute `(* no_rw_check *)`, which allows any
+value there. With two different clocks, a read that meets a write may also give any value.
 
 All flip-flops of these FPGAs are 0 at power-on. A register that starts with 1 stores its inverse, and
 `$inverse` is added to its name in the netlist.
@@ -90,8 +108,8 @@ Everything else is an error with its place in the source. Most likely to matter:
 - signals that need a latch, as they are usually mistakes
 - logic loops without a register
 
-Arrays become registers, as there is no block RAM yet. Large memories are therefore expensive, and only one
-`always` block may write an array.
+Arrays become registers, except for those in the [block RAM of iCE40 FPGAs](#ice40-fpgas). Large memories are
+therefore expensive elsewhere. Only one `always` block may write an array, and `$readmemh` is not supported.
 
 ## Differences from Yosys
 

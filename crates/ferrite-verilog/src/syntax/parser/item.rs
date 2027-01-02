@@ -33,7 +33,7 @@ impl Parser<'_> {
     }
 
     fn item_inner(&mut self, items: &mut Vec<Item>) -> Result<()> {
-        self.attributes()?;
+        let attributes = self.attributes()?;
         let start = self.span();
         let kind = match self.kind() {
             TokenKind::Punct(_) if self.take_punct(";") => return Ok(()),
@@ -80,7 +80,11 @@ impl Parser<'_> {
             TokenKind::Keyword(kw::CASE) => self.generate_case()?,
             TokenKind::Keyword(kw::BEGIN) => ItemKind::GenerateBlock(self.generate_block()?),
             _ => {
-                items.push(self.declaration()?);
+                let mut item = self.declaration()?;
+                if let ItemKind::Declaration(declaration) = &mut item.kind {
+                    declaration.any_on_collision = attributes.no_rw_check;
+                }
+                items.push(item);
                 return Ok(());
             }
         };
@@ -124,7 +128,8 @@ impl Parser<'_> {
         self.skip_delay()?;
         let names = self.list(Self::declarator)?;
         self.expect_punct(";")?;
-        let declaration = Declaration { direction, variable, supply, data_type, names };
+        let declaration =
+            Declaration { direction, variable, supply, data_type, any_on_collision: false, names };
         let span = start.to(self.last_span());
         Ok(Item { kind: ItemKind::Declaration(declaration), span })
     }
@@ -323,6 +328,7 @@ impl Parser<'_> {
                 variable: Some(true),
                 supply: None,
                 data_type,
+                any_on_collision: false,
                 names,
             });
             items.push(Item { kind, span: start.to(self.last_span()) });

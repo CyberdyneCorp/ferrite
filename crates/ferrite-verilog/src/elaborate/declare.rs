@@ -272,6 +272,7 @@ impl<'a> Elaborator<'a> {
             direction: declaration.direction,
             drives: Vec::new(),
             initial: None,
+            any_on_collision: declaration.any_on_collision,
             read: false,
             latches: Vec::new(),
         };
@@ -489,6 +490,7 @@ impl<'a> Elaborator<'a> {
                     direction: None,
                     drives: Vec::new(),
                     initial: None,
+                    any_on_collision: false,
                     read: false,
                     latches: Vec::new(),
                 });

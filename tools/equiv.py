@@ -17,10 +17,16 @@ No method here can prove large multipliers that are built differently. With --sk
 names are left out of the proof. They are only compared for random values, and the result says so.
 
 A register whose name ends in `$inverse` stores the inverse of the one in the source.
+
+Memories in block RAM keep their content in other places, and their writes may wait for a cycle. So each bit
+of the source's state is given as a function of the netlist's state there. The proof shows that the function
+still holds after every clock, and for the values at power-on. What a block RAM gives for an address
+that is written at the same moment counts as unknown, unless the source allows it with `no_rw_check`.
 """
 
 import argparse
 import concurrent.futures
+import copy
 import functools
 import json
 import os
@@ -39,6 +45,12 @@ FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
 INVERSE = "$inverse"
 # FPGAs whose cells Yosys can describe.
 FPGAS = {"ice40": "read_verilog -defer +/ice40/cells_sim.v"}
+
+# An element of an array, and one of its bits.
+ELEMENT = re.compile(r"(.*?)\[(-?\d+)\](?:\[(\d+)\])?")
+# State of the netlist that the source does not have: of block RAMs, and of writes that wait.
+EXTRA = re.compile(r"\$(ram\d+\[\d+\]\.(memory\[|RDATA_I)|ram$|forward$|data$|write_\w+\[\d+\]$)")
+ANY_ON_COLLISION = re.compile(r"\bno_rw_check\b")
 
 PROMISE = re.compile(r"\bparallel_case\b")
 FULL_CASE = "promised_full_case"
@@ -140,6 +152,7 @@ class Design:
                 raise Mismatch(f"unexpected cell {cell['type']}")
             else:
                 self.drivers[pins["Y"]] = (cell["type"], pins)
+        self.states = {pins["Q"]: pins for _, pins in self.flops}
         self.names = {}
         for name, net in module["netnames"].items():
             for place, bit in enumerate(net["bits"]):
@@ -182,7 +195,8 @@ class Design:
             stored = [name.removesuffix(INVERSE) for name in names if name.endswith(INVERSE)]
             if known is not None and stored:
                 names, flip = stored, 1
-            elif known is not None and not set(names) & known and state in inverse:
+            elif known is not None and not set(names) & known and \
+                    known & set(self.names.get(inverse.get(state), [])):
                 names, flip = self.names.get(inverse[state], []), 1
             for name in names:
                 found[name] = (kind, pins, flip)
@@ -191,6 +205,27 @@ class Design:
             # All names of one register share the input of the first.
             self.bits[state] = (None, names, flip)
         return found
+
+    def support(self, bit):
+        """The registers that a bit depends on."""
+        seen, stack = set(), [bit]
+        while stack:
+            top = stack.pop()
+            if top not in seen:
+                seen.add(top)
+                if top in self.drivers:
+                    stack.extend(pin for name, pin in self.drivers[top][1].items() if name != "Y")
+        return {bit for bit in seen if bit in self.states}
+
+    def after_clock(self, unknown):
+        """The same design with the state after a clock. Ports are unknown then. `unknown` tells for some
+        registers when they store an unknown value."""
+        later = copy.copy(self)
+        later.bits = {"0": (0, 0), "1": (1, 0), "x": (0, 1), "z": (0, 1)}
+        for _, pins in self.flops:
+            value, flag = self.value(pins["D"])
+            later.bits[pins["Q"]] = value, self.aig.either(flag, unknown.get(pins["Q"], 0))
+        return later
 
     def initial(self, bit):
         """The value of a register at power-on, or None."""
@@ -292,7 +327,167 @@ def constants_of(module, removed, free):
                 guess[state] = 1
 
 
-def pair_up(gold, gate, aig, free, keeps_start):
+class Memories:
+    """The state of arrays in block RAM, as a function of the state of the netlist."""
+
+    def __init__(self, gold, gate, rams, aig, may_collide):
+        self.gold, self.gate, self.aig = gold, gate, aig
+        self.nets = {name: bit for bit, names in gate.names.items() for name in names}
+        # Constant bits have no name of their own.
+        for name, net in gate.module["netnames"].items():
+            for at, bit in enumerate(net["bits"]):
+                self.nets.setdefault(f"{name}[{at}]" if len(net["bits"]) > 1 else name, bit)
+        self.states = gate.states
+        self.rams = rams
+        self.may_collide = may_collide
+        # Every place of a bit, as there may be a copy for each read port.
+        self.places = {}
+        for name, memory, low, width, mode in rams:
+            shared = 1 << mode
+            for row, pin in ((row, pin) for row in range(256) for pin in range(16)):
+                element, bit = row + 256 * (pin % shared), pin // shared
+                state = self.nets.get(f"{name}.memory[{row}][{pin}]")
+                if bit < width and state in self.states:
+                    self.places.setdefault((memory, element, low + bit), []).append(state)
+
+        # The bits of the source's arrays, by register. Their first element may have any number.
+        memories = {memory for _, memory, *_ in rams}
+        elements = {}
+        for _, pins in gold.flops if rams else []:
+            for name in gold.names.get(pins["Q"], []):
+                element = ELEMENT.fullmatch(name)
+                if element and element[1] in memories:
+                    elements[pins["Q"]] = element[1], int(element[2]), int(element[3] or 0)
+        first = {}
+        for memory, number, _ in elements.values():
+            first[memory] = min(number, first.get(memory, number))
+        self.elements = {state: (memory, number - first[memory], bit)
+                         for state, (memory, number, bit) in elements.items()}
+        self.fixed = {}
+
+    def bind(self, shared):
+        """Makes the state that the source lacks inputs of the logic, the same one for all copies."""
+        written = {(memory, bit) for memory, _, bit in self.elements.values()}
+        for (memory, element, bit), states in self.places.items():
+            for state in states:
+                start = self.gate.initial(state)
+                if (memory, bit) in written or start is None:
+                    self.gate.bits[state] = (self.aig.input(f"memory {memory}[{element}][{bit}]"), 0)
+                else:
+                    # Nothing writes this bit of any element. The proof shows that it never changes.
+                    self.gate.bits[state] = (start, 0)
+                    self.fixed[state] = start
+        for state, entry in list(self.gate.bits.items()):
+            if len(entry) == 3 and not shared & set(entry[1]) and \
+                    any(EXTRA.search(name) for name in entry[1]):
+                self.gate.bits[state] = (self.aig.input(f"state {entry[1][0]}") ^ entry[2], 0)
+
+    def collisions(self):
+        """When the output registers of block RAMs store a bit that is written at the same moment."""
+        found, aig = {}, self.aig
+        for name, *_ in self.rams if self.may_collide else []:
+            def pin(what):
+                return self.gate.value(self.nets[f"{name}.{what}"])[0]
+
+            if pin("RCLK") != pin("WCLK"):
+                continue
+            hit = 1
+            for enable in ("RE", "RCLKE", "WE", "WCLKE"):
+                hit = aig.both(hit, pin(enable))
+            for at in range(8):
+                hit = aig.both(hit, self.gate.differ(pin(f"RADDR[{at}]"), pin(f"WADDR[{at}]")) ^ 1)
+            for at in range(16):
+                masked = aig.either(pin(f"WMASK_I[{at}]"), pin(f"RMASK_I[{at}]"))
+                found[self.nets[f"{name}.RDATA_I[{at}]"]] = aig.both(hit, masked ^ 1)
+        return found
+
+    def nearest(self, name, what):
+        """The net of a flag that serves this bit and those after it, up to the next flag."""
+        base, bit = re.fullmatch(r"(.*?)(?:\[(\d+)\])?", name).groups()
+        if bit is None:
+            return self.nets.get(name + what)
+        names = (f"{base}[{at}]{what}" for at in range(int(bit), -1, -1))
+        return next((self.nets[name] for name in names if name in self.nets), None)
+
+    def either_of(self, design, flag, new, old):
+        """`new` where the flag is set, else `old`, which may be unknown where nothing takes it."""
+        return design.gate("$_MUX_", design.value(old), design.value(new), flag)
+
+    def parts(self, state):
+        """How the netlist holds a register of the source: the nets for the data that waits, for what is stored,
+        and for everything that must be 1 (or equal) for data to wait. None if it does not."""
+        key = self.elements.get(state)
+        if key in self.places:
+            memory, number, bit = key
+            flag = self.nearest(f"{memory}$write_enable[{bit}]", "")
+            data = self.nets.get(f"{memory}$write_data[{bit}]")
+            # Nothing waits for a bit that is never written.
+            if flag is None or data is None:
+                return None, self.places[key][0], None, []
+            address = []
+            while f"{memory}$write_address[{len(address)}]" in self.nets:
+                at = len(address)
+                address.append((self.nets[f"{memory}$write_address[{at}]"], number >> at & 1))
+            if number >> len(address):
+                raise Mismatch(f"the address of {memory} is too short")
+            return data, self.places[key][0], flag, address
+        for name in self.gold.names.get(state, []):
+            if name + "$ram" in self.nets:
+                data, stored = self.nets.get(name + "$data"), self.nets[name + "$ram"]
+                return data, stored, data and self.nearest(name, "$forward"), []
+            if name in self.nets and self.nets[name] not in self.states:
+                return None, self.nets[name], None, []
+        return None
+
+    def value(self, parts, design):
+        """The value of a register of the source, with the netlist's state in `design`."""
+        waiting, stored, flag, address = parts
+        if flag is None:
+            return design.value(stored)
+        waits = design.value(flag)
+        for bit, wanted in address:
+            value, unknown = design.value(bit)
+            waits = design.conjunction(waits, (value ^ 1 ^ wanted, unknown))
+        return self.either_of(design, waits, waiting, stored)
+
+    def pairs(self, held, collisions):
+        """What must be equal so that the functions in `held`, by register, still hold after a clock."""
+        if not self.rams:
+            return
+        gold, later, clocks = self.gold, self.gate.after_clock(collisions), {}
+        for state, value in self.fixed.items():
+            yield f"fixed {self.gate.names[state][0]}", (value, 0), later.value(state)
+        gold_pins = {pins["Q"]: (kind, pins) for kind, pins in gold.flops}
+        gate_kinds = {pins["Q"]: kind for kind, pins in self.gate.flops}
+        copies = {states[0]: states for states in self.places.values()}
+        for state, parts in held.items():
+            (kind, pins), name = gold_pins[state], gold.names[state][0]
+            if kind[1]:
+                raise Mismatch(f"the asynchronous reset of {name} differs")
+            yield name + " data", gold.value(pins["D"]), self.value(parts, later)
+            waiting, stored, flag, address = parts
+            clock = flip_lit(gold.value(pins["C"]), kind[0] == "N")
+            nets = [stored, waiting, flag, *(bit for bit, _ in address)]
+            places = copies.get(stored, [])
+            # Parts of a write serve many bits, so each pair of clocks is compared once.
+            for used in {reg for net in nets if net for reg in self.gate.support(net)} | {*places}:
+                other = flip_lit(self.gate.value(self.states[used]["C"]), gate_kinds[used][0] == "N")
+                clocks[clock, other] = name
+            for place in places[1:]:
+                yield name + " copy", later.value(stored), later.value(place)
+            self.check_start(gold.initial(state), name, flag, places)
+        for (clock, other), name in clocks.items():
+            yield name + " clock", clock, other
+
+    def check_start(self, start, name, flag, places):
+        """Nothing may wait at power-on, and a memory must hold the values of the source."""
+        if places and flag is not None and self.gate.initial(flag) != 0:
+            raise Mismatch(f"a write to {name} may wait at power-on")
+        if start is not None and (not places or any(self.gate.initial(at) != start for at in places)):
+            raise Mismatch(f"the value of {name} at power-on differs")
+
+
+def pair_up(gold, gate, aig, free, keeps_start, memories):
     """Everything that must be equal, as name, bit of the source and bit of the netlist.
 
     Registers in `free` are known not to be constant. `keeps_start` tells whether the cells of the netlist
@@ -301,18 +496,28 @@ def pair_up(gold, gate, aig, free, keeps_start):
     gold_flops = gold.find_registers(None)
     gate_flops = gate.find_registers(set(gold_flops))
     shared = {name for name in gate_flops if name in gold_flops}
-    for design in (gold, gate):
-        for state, entry in list(design.bits.items()):
-            if len(entry) == 3:
-                names = sorted(name for name in entry[1] if name in shared)
-                if not names and design is gate:
-                    raise Mismatch(f"the source has no register {entry[1]}")
-                if names:
-                    design.bits[state] = (aig.input("register " + names[0]) ^ entry[2], 0)
+    memories.bind(shared)
+    for state, entry in list(gate.bits.items()):
+        if len(entry) == 3:
+            names = sorted(name for name in entry[1] if name in shared)
+            if not names:
+                raise Mismatch(f"the source has no register {entry[1]}")
+            gate.bits[state] = (aig.input("register " + names[0]) ^ entry[2], 0)
+    # One register of the netlist may hold several of the source, if the proof shows that they stay equal.
+    for state, entry in list(gold.bits.items()):
+        if len(entry) == 3 and (names := sorted(name for name in entry[1] if name in shared)):
+            _, pins, flip = gate_flops[names[0]]
+            gold.bits[state] = flip_lit(gate.bits[pins["Q"]], flip)
+    held = {}
+    if memories.rams:
+        for _, pins in gold.flops:
+            if len(gold.bits[pins["Q"]]) == 3 and (parts := memories.parts(pins["Q"])):
+                held[pins["Q"]] = parts
     # Registers that the netlist lacks must be constant or not matter. If none leaves its value while
     # all have theirs, then none ever does. The others are free inputs, so the proof fails if they
     # matter.
-    removed = {pins["Q"]: (kind, pins) for kind, pins in gold.flops if len(gold.bits[pins["Q"]]) == 3}
+    removed = {pins["Q"]: (kind, pins) for kind, pins in gold.flops
+               if len(gold.bits[pins["Q"]]) == 3 and pins["Q"] not in held}
     constants = constants_of(gold.module, removed, free) if removed else {}
     for state in removed:
         name = "removed " + gold.names[state][0]
@@ -320,7 +525,10 @@ def pair_up(gold, gate, aig, free, keeps_start):
     for design in (gold, gate):
         for name, bit in design.port_bits("input"):
             design.bits[bit] = (aig.input("port " + name), 0)
-    pairs = []
+    for state, parts in held.items():
+        gold.bits[state] = memories.value(parts, gate)
+    collisions = memories.collisions()
+    pairs = list(memories.pairs(held, collisions))
     gate_outputs = dict(gate.port_bits("output"))
     for name, bit in gold.port_bits("output"):
         pairs.append((name, gold.value(bit), gate.value(gate_outputs.pop(name))))
@@ -328,8 +536,9 @@ def pair_up(gold, gate, aig, free, keeps_start):
         raise Mismatch(f"extra outputs {sorted(gate_outputs)}")
     for name in sorted(shared):
         (kind_a, a, flip_a), (kind_b, b, flip_b) = gold_flops[name], gate_flops[name]
+        stored, unknown = flip_lit(gate.value(b["D"]), flip_b)
         pairs.append((name + " data", flip_lit(gold.value(a["D"]), flip_a),
-                      flip_lit(gate.value(b["D"]), flip_b)))
+                      (stored, aig.either(unknown, collisions.get(b["Q"], 0)))))
         pairs.append((name + " clock", flip_lit(gold.value(a["C"]), kind_a[0] == "N"),
                       flip_lit(gate.value(b["C"]), kind_b[0] == "N")))
         start_a, start_b = gold.initial(a["Q"]), gate.initial(b["Q"])
@@ -346,13 +555,19 @@ def pair_up(gold, gate, aig, free, keeps_start):
     for state, value in constants.items():
         # The name is the bit here, so that the register can be found again.
         pairs.append((Constant(state), gold.value(removed[state][1]["D"]), (value, 0)))
-    return pairs, len(shared)
+    return pairs, len(shared) + len(held)
 
 
 def sabotage(path):
-    """Changes one cell that matters: a flip-flop stores a constant, or an output is inverted."""
+    """Changes one cell that matters: a block RAM reads elsewhere, or an output is inverted."""
     netlist = json.loads(path.read_text())
     (module,) = netlist["modules"].values()
+    for cell in module["cells"].values():
+        if cell["type"] == "SB_RAM40_4K":
+            address = cell["connections"]["RADDR"]
+            address[:2] = address[1], address[0]
+            path.write_text(json.dumps(netlist))
+            return
     outputs = {b for p in module["ports"].values() if p["direction"] == "output" for b in p["bits"]}
     for cell in module["cells"].values():
         if cell["type"] == "$lut" and cell["connections"]["Y"][0] in outputs:
@@ -429,8 +644,8 @@ def readable_names():
     return "-readable" if "-readable" in run(["yosys", "-p", "help write_rtlil"], 60) else ""
 
 
-def to_gates(read, top, out, timeout, verify=""):
-    steps = f"{read}; hierarchy -check -top {top}; proc; flatten -noscopeinfo; memory_collect; memory_map; " \
+def to_gates(read, top, out, timeout, verify="", memory=""):
+    steps = f"{read}; hierarchy -check -top {top}; proc; flatten -noscopeinfo; {memory}memory_collect; memory_map; " \
             f"{verify}techmap -map {ROOT}/tools/pmux.v; simplemap; techmap; simplemap; dffunmap; opt_clean; write_json {out}"
     run(["yosys", "-q", "-p", steps], timeout)
     return json.loads(out.read_text())["modules"][top]
@@ -444,6 +659,20 @@ def promises_hold(gold, aig):
             value, unknown = gold.value(net["bits"][0])
             holds = aig.both(holds, aig.both(value, unknown ^ 1) ^ 1)
     return holds
+
+
+def block_rams(netlist):
+    """Name, memory, lowest bit, width and mode of each block RAM in a netlist."""
+    if netlist.suffix != ".json":
+        return []
+    (module,) = json.loads(netlist.read_text())["modules"].values()
+    found = []
+    for name, cell in module["cells"].items():
+        if cell["type"] == "SB_RAM40_4K":
+            notes = cell["attributes"]
+            found.append((name, notes["memory"], int(notes["memory_bit"]), int(notes["memory_width"]),
+                          int(cell["parameters"]["READ_MODE"], 2)))
+    return found
 
 
 def prove(design, includes, top, netlist, target, folder, promised, options):
@@ -467,12 +696,15 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
         source = pool.submit(to_gates, f"read_rtlil {processes}", top, folder / "gold.json",
                              timeout)
         mapped = pool.submit(to_gates, f"{library}{reader} {netlist}", top,
-                             folder / "gate.json", timeout, "check -assert; ")
+                             folder / "gate.json", timeout, "check -assert; ",
+                             # Joins the write ports that the model of a block RAM has for each bit.
+                             "memory_share; ")
         source, mapped = source.result(), mapped.result()
-    free = set()
+    free, rams = set(), block_rams(netlist)
+    may_collide = not ANY_ON_COLLISION.search(design.read_text(errors="replace"))
     while True:
         equal, wrong, detail = compare(source, mapped, folder, promised, free, not liberty,
-                                       options)
+                                       (rams, may_collide), options)
         # A register that leaves its value is no constant, but may still not matter.
         changing = {name for name in wrong if isinstance(name, Constant)}
         if equal is not False or not changing:
@@ -490,11 +722,12 @@ def differ_at_random(aig, pairs, holds):
             if ((value(a[0]) ^ value(b[0])) | value(b[1])) & ~value(a[1]) & value(holds)]
 
 
-def compare(source, mapped, folder, promised, free, keeps_start, options):
+def compare(source, mapped, folder, promised, free, keeps_start, rams, options):
     """Returns whether the designs are equal, what differs, and a text about it."""
     aig = Aig()
     gold, gate = Design(source, aig), Design(mapped, aig)
-    pairs, registers = pair_up(gold, gate, aig, free, keeps_start)
+    pairs, registers = pair_up(gold, gate, aig, free, keeps_start,
+                               Memories(gold, gate, rams[0], aig, rams[1]))
     holds = promises_hold(gold, aig) if promised else 1
     hard = [options.skip is not None and not isinstance(name, Constant)
             and re.search(options.skip, name) is not None for name, _, _ in pairs]
@@ -530,6 +763,12 @@ def compare(source, mapped, folder, promised, free, keeps_start, options):
 def top_of(path):
     first = re.search(r"^// top: (\w+)", path.read_text(errors="replace"), re.M)
     return first.group(1) if first else path.stem
+
+
+def is_for(design, target):
+    """Designs with a comment about targets test only these."""
+    only = re.search(r"^// targets: (.*)$", design.read_text(errors="replace"), re.M)
+    return not only or str(target) in only[1].split()
 
 
 def check(job):
@@ -584,7 +823,7 @@ def main():
     designs = options.designs or sorted((ROOT / "tests/designs").glob("*.v"))
     targets = [*options.lut, *options.fpga, *(path.resolve() for path in options.liberty)]
     jobs = [(design.resolve(), target, promised, options) for design in designs
-            for target in targets for promised in (False, True)
+            for target in targets if is_for(design, target) for promised in (False, True)
             if not promised or PROMISE.search(design.read_text(errors="replace"))]
     failures = 0
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:

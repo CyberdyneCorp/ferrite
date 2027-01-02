@@ -112,6 +112,8 @@ pub(crate) struct Declaration {
     /// The value of `supply0` and `supply1`.
     pub(crate) supply: Option<bool>,
     pub(crate) data_type: DataType,
+    /// Whether an attribute accepts any value from reading an element while it is written.
+    pub(crate) any_on_collision: bool,
     pub(crate) names: Vec<Declarator>,
 }
 

@@ -15,5 +15,5 @@ mod words;
 pub use balance::{balance, count_live_fanouts, is_needed};
 pub use graph::{Adder, Aig, Lit};
 pub use lower::{LowerError, Style, lower};
-pub use network::{Flop, Network, NetworkPort};
+pub use network::{Block, Flop, Network, NetworkPort};
 pub use words::Reads;

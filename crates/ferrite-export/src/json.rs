@@ -165,6 +165,13 @@ fn primitive(out: &mut String, cell: &Primitive) {
         let (name, bits) = &cell.parameters[at];
         let _ = write!(out, "\"{name}\": \"{bits}\"");
     });
+    out.push_str(" }, \"attributes\": {");
+    list_of(out, cell.attributes.len(), &mut |out, at| {
+        let (name, value) = &cell.attributes[at];
+        text(out, name);
+        out.push_str(": ");
+        text(out, value);
+    });
     out.push_str(" }, \"port_directions\": {");
     list_of(out, pins.len(), &mut |out, at| {
         let ((name, _), direction) = pins[at];

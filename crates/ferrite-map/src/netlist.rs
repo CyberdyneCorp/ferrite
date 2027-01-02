@@ -71,6 +71,8 @@ pub struct Primitive {
     pub kind: String,
     /// Names of the parameters with their bits, the most significant first.
     pub parameters: Vec<(&'static str, String)>,
+    /// Notes for other tools, by name.
+    pub attributes: Vec<(&'static str, String)>,
     /// Names of the inputs with what they connect to, the least significant bit first.
     pub inputs: Vec<(&'static str, Vec<Net>)>,
     /// Names of the outputs with what they drive, the least significant bit first.

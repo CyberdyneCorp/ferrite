@@ -30,7 +30,7 @@ fn network(gates: &[(u32, u32, bool)]) -> Network {
         port("a", Direction::Input, &lits[..INPUTS]),
         port("y", Direction::Output, &lits[INPUTS..]),
     ];
-    Network { name: "t".into(), aig, ports, flops: Vec::new() }
+    Network { name: "t".into(), aig, ports, flops: Vec::new(), blocks: Vec::new() }
 }
 
 /// All outputs for all 64 combinations of the inputs.
@@ -154,7 +154,7 @@ fn large_cones_do_not_weaken_other_proofs() {
         bits: bits.to_vec(),
     };
     let ports = vec![port("a", Direction::Input, &bits), port("y", Direction::Output, &outputs)];
-    let network = Network { name: "t".into(), aig, ports, flops: Vec::new() };
+    let network = Network { name: "t".into(), aig, ports, flops: Vec::new(), blocks: Vec::new() };
     // Equal signatures for all outputs of a pair, and different ones for the rest.
     let mut signatures: Vec<Signature> =
         (0..network.aig.len() as u64).map(|sum| Signature { sum, inverted: false }).collect();
@@ -188,7 +188,8 @@ fn rare_signals_do_not_take_unbounded_work() {
         })
         .collect();
     let signatures = vec![Signature::default(); aig.len()];
-    let network = Network { name: "t".into(), aig, ports: Vec::new(), flops: Vec::new() };
+    let network =
+        Network { name: "t".into(), aig, ports: Vec::new(), flops: Vec::new(), blocks: Vec::new() };
     let result = sweep(&network, &signatures, Limits { splits: 2, ..Limits::default() });
     assert!(result.different < outputs.len() / 8, "{}", result.different);
     assert_eq!(result.merged, 0);

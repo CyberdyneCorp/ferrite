@@ -78,3 +78,5 @@ jobs:
       - run: set -f; python3 tools/equiv.py --timeout 300 --jobs 2 ${{ matrix.arguments }}
       - run: python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial --seeds 1
         if: matrix.name == 'picorv32'
+      - run: python3 tools/place.py tools/fpga/ram.v --top ram --block-ram --seeds 1
+        if: matrix.name == 'picorv32'

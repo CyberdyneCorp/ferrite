@@ -7,11 +7,14 @@
 mod bits;
 mod control;
 mod graph;
+mod memory;
 mod module;
 
 pub use bits::Bits;
 pub use control::infer_controls;
 pub use graph::{Graph, ListId, Node, Op, Value};
+pub use memory::{Array, Lane, Memory, ReadPort, WritePort, exclude_each_other, find_memories};
 pub use module::{
-    AsyncReset, Direction, Driver, Module, Port, Register, RegisterId, SyncReset, Wire, WireId,
+    AsyncReset, Block, Direction, Driver, Module, Port, Register, RegisterId, SyncReset, Wire,
+    WireId,
 };

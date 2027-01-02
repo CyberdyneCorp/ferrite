@@ -17,7 +17,7 @@ fn network(aig: Aig, inputs: Vec<Lit>, outputs: Vec<Lit>, flops: Vec<Flop>) -> N
         bits,
     };
     let ports = vec![port("i", Direction::Input, inputs), port("o", Direction::Output, outputs)];
-    Network { name: "t".into(), aig, ports, flops }
+    Network { name: "t".into(), aig, ports, flops, blocks: Vec::new() }
 }
 
 fn flop(name: &str, output: Lit, data: Lit, initial: Option<bool>) -> Flop {

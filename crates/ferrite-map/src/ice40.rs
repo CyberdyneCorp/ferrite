@@ -85,6 +85,7 @@ fn lut(inputs: &[Net], table: u64, output: Net) -> Primitive {
     Primitive {
         kind: "SB_LUT4".into(),
         parameters: vec![("LUT_INIT", table)],
+        attributes: Vec::new(),
         inputs: pins.into_iter().enumerate().map(|(at, pin)| (pin, vec![net(at)])).collect(),
         outputs: vec![("O", vec![output])],
     }
@@ -101,6 +102,7 @@ pub(crate) fn adder(inputs: [Net; 3], sum: Option<Net>, carry: Option<Net>) -> V
     let carry = carry.map(|carry| Primitive {
         kind: "SB_CARRY".into(),
         parameters: Vec::new(),
+        attributes: Vec::new(),
         inputs: vec![("I0", vec![a]), ("I1", vec![b]), ("CI", vec![c])],
         outputs: vec![("CO", vec![carry])],
     });
@@ -133,5 +135,11 @@ fn flop(
         kind.push_str(pin);
         inputs.push((pin, vec![reset.net]));
     }
-    Primitive { kind, parameters: Vec::new(), inputs, outputs: vec![("Q", vec![output])] }
+    Primitive {
+        kind,
+        parameters: Vec::new(),
+        attributes: Vec::new(),
+        inputs,
+        outputs: vec![("Q", vec![output])],
+    }
 }

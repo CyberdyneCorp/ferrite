@@ -1,6 +1,6 @@
 //! Joins all drivers into the module and checks them.
 
-use ferrite_ir::{Direction, Driver, Port, Wire};
+use ferrite_ir::{Array, Direction, Driver, Port, Wire, WireId};
 
 use super::{Drive, Elaborator, Entity, ScopeId, Variable, VariableId};
 use crate::syntax::tree::{ModuleTree, PortDirection};
@@ -35,6 +35,9 @@ impl Elaborator<'_> {
         {
             let initial = self.variables[variable].initial.as_ref();
             register.initial = initial.map(|bits| bits.slice(lo, register.width()));
+        }
+        for array in &mut self.out.arrays {
+            array.initial = self.variables[array.wire.0 as usize].initial.clone();
         }
         for id in 0..self.variables.len() {
             self.check_latches(id);
@@ -123,6 +126,15 @@ impl Elaborator<'_> {
         let variable = &self.variables[id];
         let Some(&(first, _)) = gaps.first() else { return };
         if let Some(initial) = &variable.initial {
+            if drives.is_empty() && !variable.dimensions.is_empty() {
+                self.out.arrays.push(Array {
+                    wire: WireId(id as u32),
+                    width: variable.width,
+                    write: None,
+                    initial: Some(initial.clone()),
+                    any_on_collision: false,
+                });
+            }
             for &(lo, width) in gaps {
                 let value = self.out.graph.constant(initial.slice(lo, width));
                 drives.push(Drive { lo, width, value, span: variable.span });

@@ -73,6 +73,7 @@ impl<'a> Elaborator<'a> {
                 direction: None,
                 drives: Vec::new(),
                 initial: None,
+                any_on_collision: false,
                 read: false,
                 latches: Vec::new(),
             });

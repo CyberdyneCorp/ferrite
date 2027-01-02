@@ -1,0 +1,395 @@
+//! Finds arrays that fit memory cells: one write port, and reads that a register stores at once.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::{Bits, Graph, Module, Op, RegisterId, Value, WireId};
+
+/// More writes than this in one procedure are not taken apart, nor those that take more steps to find.
+const MAX_WRITES: usize = 64;
+const MAX_STEPS: u32 = 10_000;
+
+/// An array of the source. The module also has registers for its elements, which nothing uses any more
+/// once memory cells serve all reads.
+#[derive(Clone, Debug)]
+pub struct Array {
+    /// The wire with all elements, the first one lowest.
+    pub wire: WireId,
+    /// Width of an element.
+    pub width: u32,
+    /// The rising edge that stores, and the whole array after it. `None` if nothing ever writes.
+    pub write: Option<(Value, Value)>,
+    /// Value at power-on, where known.
+    pub initial: Option<Bits>,
+    /// Whether the source accepts any value from a read of an element that is written at that moment.
+    pub any_on_collision: bool,
+}
+
+/// Neighbouring bits of an element that are written together.
+#[derive(Clone, Debug)]
+pub struct Lane {
+    /// The lowest bit.
+    pub lo: u32,
+    /// Number of bits.
+    pub width: u32,
+    /// One bit that is 1 when the lane is written.
+    pub enable: Value,
+    /// What is written.
+    pub data: Value,
+}
+
+/// The write port of a memory.
+#[derive(Clone, Debug)]
+pub struct WritePort {
+    /// Stores with its rising edge.
+    pub clock: Value,
+    /// Number of the element, in as few bits as the memory needs.
+    pub address: Value,
+    /// Lanes that do not overlap.
+    pub lanes: Vec<Lane>,
+}
+
+/// A read port of a memory. It gives the value from before a write at the same moment.
+#[derive(Clone, Debug)]
+pub struct ReadPort {
+    /// Reads with its rising edge.
+    pub clock: Value,
+    /// Number of the element, in as few bits as the memory needs.
+    pub address: Value,
+    /// One bit that is 1 when the port reads. Otherwise, it keeps its value.
+    pub enable: Value,
+    /// Registers that hold the result, each with the lowest bit that it reads.
+    pub registers: Vec<(RegisterId, u32)>,
+}
+
+/// An array that fits memory cells.
+#[derive(Clone, Debug)]
+pub struct Memory {
+    /// Name of the array.
+    pub name: String,
+    /// Width of an element.
+    pub width: u32,
+    /// Number of elements.
+    pub depth: u32,
+    /// The write port, if anything writes.
+    pub write: Option<WritePort>,
+    /// The read ports.
+    pub reads: Vec<ReadPort>,
+    /// Value at power-on, where known.
+    pub initial: Option<Bits>,
+    /// Whether any value will do for a read of an element that is written at that moment.
+    pub any_on_collision: bool,
+}
+
+impl Memory {
+    /// Bits of an address.
+    #[must_use]
+    pub fn address_width(depth: u32) -> u32 {
+        depth.next_power_of_two().trailing_zeros().max(1)
+    }
+}
+
+/// Finds the arrays whose reads all go straight into registers without resets and initial values. Use it
+/// after [`infer_controls`](crate::infer_controls), which finds the enables of these registers.
+#[must_use]
+pub fn find_memories(module: &mut Module) -> Vec<Memory> {
+    let mut writes = Vec::new();
+    for array in &module.arrays {
+        let mut port = find_write(&mut module.graph, array);
+        if let Some(Some(port)) = &mut port {
+            port.clock = module.behind_wires(port.clock, |_| false);
+        }
+        writes.push(port);
+    }
+    let uses = Uses::new(module, &writes);
+    let mut memories = Vec::new();
+    for (at, write) in writes.into_iter().enumerate() {
+        let array = &module.arrays[at];
+        let Some(registers) = uses.readers(module, array.wire) else { continue };
+        let Some(write) = write.filter(|_| !registers.is_empty()) else { continue };
+        let depth = module.wires[array.wire.0 as usize].width / array.width;
+        let array = module.arrays[at].clone();
+        let reads = read_ports(module, registers, depth);
+        memories.push(Memory {
+            name: module.wires[array.wire.0 as usize].name.clone(),
+            width: array.width,
+            depth,
+            write,
+            reads,
+            initial: array.initial,
+            any_on_collision: array.any_on_collision,
+        });
+    }
+    memories
+}
+
+/// A register that stores some bits of an element, and the number of the element.
+struct Reader {
+    register: RegisterId,
+    index: Value,
+    lo: u32,
+}
+
+fn read_ports(module: &mut Module, readers: Vec<Reader>, depth: u32) -> Vec<ReadPort> {
+    let mut ports: Vec<ReadPort> = Vec::new();
+    for Reader { register, index, lo } in readers {
+        let source = &module.registers[register.0 as usize];
+        let clock = module.behind_wires(source.clock, |_| false);
+        let graph = &mut module.graph;
+        let enable = source.enable.unwrap_or_else(|| graph.number(1, 1));
+        let address = graph.extend(index, Memory::address_width(depth), true);
+        let same = |port: &&mut ReadPort| {
+            (port.clock, port.address, port.enable) == (clock, address, enable)
+        };
+        if let Some(port) = ports.iter_mut().find(same) {
+            port.registers.push((register, lo));
+        } else {
+            let registers = vec![(register, lo)];
+            ports.push(ReadPort { clock, address, enable, registers });
+        }
+    }
+    ports
+}
+
+/// The write port of an array, `Some(None)` if nothing writes, or `None` if it does not fit one port.
+fn find_write(graph: &mut Graph, array: &Array) -> Option<Option<WritePort>> {
+    let Some((clock, next)) = array.write else { return Some(None) };
+    let mut walk = Walk { graph, width: array.width, writes: Vec::new(), steps: 0 };
+    let (wire, always) =
+        (walk.graph.wire(array.wire, walk.graph.width(next)), walk.graph.number(1, 1));
+    walk.collect(next, wire, always)?;
+    // The last write was found first.
+    let mut writes = walk.writes;
+    writes.reverse();
+    let depth = graph.width(next) / array.width;
+    let index = writes.first()?.index;
+    if writes.iter().any(|write| write.index != index) {
+        return None;
+    }
+    let address_width = Memory::address_width(depth);
+    let address = graph.extend(index, address_width, true);
+    // Writes outside of the array have no effect.
+    let wide = graph.width(index).max(address_width + 1);
+    let signed = graph.extend(index, wide, true);
+    let high = graph.slice(signed, address_width, wide - address_width);
+    let outside = graph.reduce_or(high);
+    let inside = graph.not(outside);
+    let lanes = lanes(graph, &writes, array.width, inside);
+    Some(Some(WritePort { clock, address, lanes }))
+}
+
+/// A write to some bits of one element.
+struct Write {
+    enable: Value,
+    index: Value,
+    lo: u32,
+    data: Value,
+}
+
+/// Takes the value of an array after a procedure apart.
+struct Walk<'a> {
+    graph: &'a mut Graph,
+    width: u32,
+    /// The writes, the last one first.
+    writes: Vec<Write>,
+    steps: u32,
+}
+
+impl Walk<'_> {
+    /// Collects the writes that lead from `base` to `value` while `enable` is 1. Returns `None` if something
+    /// else does.
+    fn collect(&mut self, mut value: Value, base: Value, enable: Value) -> Option<()> {
+        while value != base {
+            self.steps += 1;
+            if self.writes.len() > MAX_WRITES || self.steps > MAX_STEPS {
+                return None;
+            }
+            value = match self.graph.node(value).op {
+                Op::Insert { of, index, data, stride, lo } if stride == self.width => {
+                    self.writes.push(Write { enable, index, lo, data });
+                    of
+                }
+                Op::Mux { select, when_true, when_false } => {
+                    let otherwise = self.graph.not(select);
+                    self.branch(when_true, when_false, select, enable)
+                        .or_else(|| self.branch(when_false, when_true, otherwise, enable))
+                        .or_else(|| {
+                            self.branch(when_true, base, select, enable)?;
+                            self.branch(when_false, base, otherwise, enable)
+                        })?
+                }
+                Op::OneHotMux(list) => {
+                    let list = self.graph.list(list).to_vec();
+                    for arm in list[1..].as_chunks::<2>().0 {
+                        self.branch(arm[1], list[0], arm[0], enable)?;
+                    }
+                    list[0]
+                }
+                _ => return None,
+            };
+        }
+        Some(())
+    }
+
+    /// Collects the writes of a branch on top of another value, and returns that value.
+    fn branch(&mut self, value: Value, base: Value, select: Value, enable: Value) -> Option<Value> {
+        let (count, enable) = (self.writes.len(), self.graph.and(enable, select));
+        let found = self.collect(value, base, enable);
+        if found.is_none() {
+            self.writes.truncate(count);
+        }
+        found.map(|()| base)
+    }
+}
+
+/// Splits an element where the writes that reach a bit change.
+fn lanes(graph: &mut Graph, writes: &[Write], width: u32, inside: Value) -> Vec<Lane> {
+    let mut ends = vec![0, width];
+    for write in writes {
+        ends.extend([write.lo, write.lo + graph.width(write.data)]);
+    }
+    ends.sort_unstable();
+    ends.dedup();
+    let mut lanes = Vec::new();
+    for pair in ends.windows(2).filter(|pair| pair[1] <= width) {
+        let (lo, width) = (pair[0], pair[1] - pair[0]);
+        let (mut enable, mut data) = (graph.number(1, 0), graph.unknown(width));
+        for write in writes {
+            if write.lo <= lo && lo < write.lo + graph.width(write.data) {
+                let bits = graph.slice(write.data, lo - write.lo, width);
+                enable = graph.or(enable, write.enable);
+                data = graph.mux(write.enable, bits, data);
+            }
+        }
+        let enable = graph.and(enable, inside);
+        lanes.push(Lane { lo, width, enable, data });
+    }
+    lanes
+}
+
+/// What reads a value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Node(Value),
+    /// The data input of a register.
+    Register(RegisterId),
+    Other,
+}
+
+/// Everything that reads the arrays of a module, and that reads what they give.
+struct Uses {
+    of: FxHashMap<Value, Vec<Use>>,
+}
+
+impl Uses {
+    /// Follows the design from its outputs on. Of an array with a write port, only the port counts.
+    fn new(module: &Module, writes: &[Option<Option<WritePort>>]) -> Self {
+        let ports: FxHashMap<WireId, &Option<WritePort>> = module
+            .arrays
+            .iter()
+            .zip(writes)
+            .filter_map(|(array, write)| Some((array.wire, write.as_ref()?)))
+            .collect();
+        let arrays: FxHashSet<WireId> = module.arrays.iter().map(|array| array.wire).collect();
+        let mut of: FxHashMap<Value, Vec<Use>> = FxHashMap::default();
+        let mut seen = vec![false; module.graph.nodes().len()];
+        let outputs = module.ports.iter().filter_map(|port| port.value);
+        let mut stack: Vec<(Value, Use)> = outputs.map(|value| (value, Use::Other)).collect();
+        while let Some((value, by)) = stack.pop() {
+            let value = module.behind_wires(value, |wire| arrays.contains(&wire));
+            let op = module.graph.node(value).op;
+            if matches!(op, Op::Wire(_) | Op::Select { .. } | Op::Slice { .. }) {
+                of.entry(value).or_default().push(by);
+            }
+            if std::mem::replace(&mut seen[value.0 as usize], true) {
+                continue;
+            }
+            module.graph.for_operands(value, |operand| stack.push((operand, Use::Node(value))));
+            let other = |value: Value| (value, Use::Other);
+            match op {
+                Op::Wire(wire) => match ports.get(&wire) {
+                    Some(Some(port)) => {
+                        stack.extend([port.clock, port.address].map(other));
+                        stack.extend(port.lanes.iter().flat_map(|l| [l.enable, l.data]).map(other));
+                    }
+                    Some(None) => {}
+                    None => {
+                        let drivers = &module.wires[wire.0 as usize].drivers;
+                        stack.extend(drivers.iter().map(|driver| other(driver.value)));
+                    }
+                },
+                Op::Register(id) => {
+                    let register = &module.registers[id.0 as usize];
+                    stack.push((register.next, Use::Register(id)));
+                    stack.extend(register.controls().map(other));
+                }
+                _ => {}
+            }
+        }
+        Self { of }
+    }
+
+    fn of(&self, value: Value) -> &[Use] {
+        self.of.get(&value).map_or(&[], Vec::as_slice)
+    }
+
+    /// The registers that store the elements of an array, or `None` if something else reads it.
+    fn readers(&self, module: &Module, array: WireId) -> Option<Vec<Reader>> {
+        let graph = &module.graph;
+        let wire =
+            self.of.keys().copied().find(|&value| graph.node(value).op == Op::Wire(array))?;
+        let width = module.arrays.iter().find(|found| found.wire == array)?.width;
+        let mut readers = Vec::new();
+        for &by in self.of(wire) {
+            let Use::Node(select) = by else { return None };
+            let Op::Select { index, stride, .. } = graph.node(select).op else { return None };
+            if stride != width || graph.width(select) != width {
+                return None;
+            }
+            for &by in self.of(select) {
+                let (lo, users) = match by {
+                    Use::Node(slice) => match graph.node(slice).op {
+                        Op::Slice { lo, .. } => (lo, self.of(slice).to_vec()),
+                        _ => return None,
+                    },
+                    other => (0, vec![other]),
+                };
+                for by in users {
+                    let Use::Register(register) = by else { return None };
+                    if !module.registers[register.0 as usize].only_stores() {
+                        return None;
+                    }
+                    readers.push(Reader { register, index, lo });
+                }
+            }
+        }
+        readers.sort_by_key(|reader| reader.register);
+        Some(readers)
+    }
+}
+
+/// Whether two bits can never be 1 together, as far as their conditions show it.
+#[must_use]
+pub fn exclude_each_other(graph: &mut Graph, a: Value, b: Value) -> bool {
+    let (a, b) = (conditions(graph, a), conditions(graph, b));
+    a.iter().any(|&condition| {
+        let opposite = graph.not(condition);
+        b.contains(&opposite) || graph.constant_of(condition).is_some_and(Bits::is_zero)
+    })
+}
+
+/// The bits that must all be 1 for a value to be 1.
+fn conditions(graph: &mut Graph, value: Value) -> Vec<Value> {
+    let (mut found, mut stack) = (Vec::new(), vec![value]);
+    while let Some(value) = stack.pop() {
+        match graph.node(value).op {
+            Op::And(a, b) => stack.extend([a, b]),
+            // `!(a | b)` needs both to be 0.
+            Op::Not(inner) => match graph.node(inner).op {
+                Op::Or(a, b) => stack.extend([graph.not(a), graph.not(b)]),
+                _ => found.push(value),
+            },
+            _ => found.push(value),
+        }
+    }
+    found
+}

@@ -1,0 +1,5 @@
+- [x] 1.1 Find arrays with one write port and clocked reads
+- [x] 1.2 Blocks in the logic, in every pass and in the netlist
+- [x] 1.3 Block RAM in all widths, with content at power-on and writes that wait
+- [x] 1.4 Proof for block RAM, tried with wrong netlists
+- [x] 1.5 Tests, placement and documentation

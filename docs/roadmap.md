@@ -21,7 +21,8 @@ equal or lower depth, for all targets in [performance.md](performance.md). Refac
 were not needed for that, and move to M7.
 
 M3 has started: nextpnr places and routes PicoRV32 on an iCE40 from Ferrite's netlist, with
-carry chains. Block RAM and DSPs are next. The run on a board needs someone with a board.
+carry chains. Memories with clocked reads use block RAM. Next are reads whose address comes from a register, as in
+PicoRV32, and DSPs. The run on a board needs someone with a board.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
@@ -33,7 +34,7 @@ free of it, so that they still build for browsers.
 Everyday checks use PicoRV32, a small RISC-V core that synthesizes in well under a second. The core of
 [biRISC-V](https://github.com/ultraembedded/biriscv) is five times as large and issues two instructions at once.
 Its proofs take more than ten minutes, so `just biriscv` runs before a milestone is closed, and is not part
-of `just ci` or of CI. Its caches have to wait for block RAM in M3.
+of `just ci` or of CI. Its caches are left out so far.
 
 ## Where WebGPU helps
 
