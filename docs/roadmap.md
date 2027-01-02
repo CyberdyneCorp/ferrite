@@ -17,8 +17,7 @@ far; later ones are direction, not commitment.
 | **M8** Huge designs | Partitioned, hierarchical and incremental synthesis | Multi-million-gate designs within stated memory bounds |
 
 M2 meets its goal with PicoRV32 and a bank of multipliers, for LUTs with 4 to 6 inputs and sky130 cells.
-Sums of more than two terms still take more LUTs and levels than with Yosys. Once that is solved, the
-larger benchmark below has to confirm the results.
+The larger benchmark below has to confirm the results.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 

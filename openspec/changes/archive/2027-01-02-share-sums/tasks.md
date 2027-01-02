@@ -1,0 +1,4 @@
+- [x] 1.1 Find sums and choices between sums
+- [x] 1.2 Add their terms in one tree, with multipliers on the same code
+- [x] 1.3 Property tests and a design for the equivalence check
+- [x] 1.4 Documentation

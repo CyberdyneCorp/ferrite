@@ -8,6 +8,7 @@ mod balance;
 mod graph;
 mod lower;
 mod network;
+mod sums;
 mod words;
 
 pub use balance::{balance, count_live_fanouts};
