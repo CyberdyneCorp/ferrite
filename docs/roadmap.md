@@ -22,7 +22,7 @@ were not needed for that, and move to M7.
 
 M3 has started: nextpnr places and routes PicoRV32 on an iCE40 from Ferrite's netlist, with
 carry chains and its registers in block RAM, and products use the multipliers of the iCE40 UltraPlus. On
-an ECP5, LUTs, flip-flops, carry chains and LUT memory work. Its block RAM and multipliers are next. The run on a board needs someone with a board.
+an ECP5, LUTs, flip-flops, carry chains, LUT memory and multipliers work. Its block RAM is next. The run on a board needs someone with a board.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 

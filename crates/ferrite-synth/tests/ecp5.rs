@@ -135,3 +135,36 @@ fn arrays_that_change_their_own_elements() {
     // One LUT for each bit, and one that ignores writes outside of the array.
     assert_eq!((cells["TRELLIS_DPR16X4"], cells["LUT4"]), (4, 17));
 }
+
+/// Each multiplier takes operands of 18 bits. Their number is not limited, as the size of the FPGA is unknown.
+#[test]
+fn products_use_multipliers() {
+    let multipliers = |ports: &str, product: &str| {
+        let source =
+            format!("module top(input {ports}, output [71:0] y); assign y = {product}; endmodule");
+        cells(&source).get("MULT18X18D").copied().unwrap_or(0)
+    };
+    assert_eq!(multipliers("signed [17:0] a, b", "a * b"), 1);
+    // One bit more than a multiplier has is cheaper in LUTs.
+    assert_eq!(multipliers("[18:0] a, input [17:0] b", "a * b"), 1);
+    assert_eq!(multipliers("[35:0] a, b", "a * b"), 4);
+    assert_eq!(multipliers("[3:0] a, b", "a * b"), 0);
+    let many = "{a[17:0] * b, a[35:18] * b, a[53:36] * b, a[71:54] * b, a[89:72] * b,
+                 a[107:90] * b, a[125:108] * b, a[143:126] * b, a[161:144] * b}";
+    let source = format!(
+        "module top(input [161:0] a, input [17:0] b, output [161:0] y); assign y = {many}; endmodule"
+    );
+    assert_eq!(cells(&source)["MULT18X18D"], 9);
+}
+
+#[test]
+fn signs_reach_the_multiplier() {
+    let source = "module top(input signed [9:0] a, input [9:0] b, output signed [20:0] y);
+                  assign y = a * $signed({1'b0, b}); endmodule";
+    let result = map(source);
+    let cells = primitives(&result, "MULT18X18D");
+    let signed =
+        |pin: &str| cells[0].inputs.iter().find(|(name, _)| *name == pin).map(|(_, nets)| nets[0]);
+    assert_eq!(signed("SIGNEDA"), Some(Net::Constant(true)));
+    assert_eq!(signed("SIGNEDB"), Some(Net::Constant(false)));
+}

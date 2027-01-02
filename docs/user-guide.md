@@ -84,8 +84,8 @@ A product also counts as one piece: if an operand depends on bits of the same pr
 
 ## ECP5 FPGAs
 
-`--fpga ecp5` uses LUTs with 4 and 5 inputs, carry chains, flip-flops and LUT memory. There is no support for block
-RAM and multipliers yet.
+`--fpga ecp5` uses LUTs with 4 and 5 inputs, carry chains, flip-flops, LUT memory and multipliers. There is no
+support for block RAM yet.
 
 ```sh
 ferrite synth cpu.v --top cpu --fpga ecp5 -o cpu.json
@@ -95,6 +95,9 @@ nextpnr-ecp5 --25k --package CABGA256 --lpf pins.lpf --json cpu.json --textcfg c
 An array uses LUT memory if that is smaller than registers, which holds for all but the smallest. Writes must come from
 one `always` block with a rising edge, and those of one moment must go to the same element. Reads may have any
 address, at any time. Each address that is read takes one more copy of the array.
+
+Products use `MULT18X18D` cells as described for the [UltraPlus](#multipliers), here with 18 by 18 bits. Ferrite does not
+know the size of the FPGA, so it does not limit their number. An LFE5U-25F has 28.
 
 These flip-flops have one value for both power-on and reset. If a synchronous reset gives another value than
 `initial`, it becomes logic. With an asynchronous reset that is not possible: the register starts with the value of the

@@ -1,0 +1,4 @@
+- [x] 1.1 Share the code for products between FPGAs
+- [x] 1.2 `MULT18X18D` cells
+- [x] 1.3 Model for the proof, tried with wrong netlists
+- [x] 1.4 Tests, placement and documentation

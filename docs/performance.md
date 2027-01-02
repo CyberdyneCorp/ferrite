@@ -90,11 +90,14 @@ And on an ECP5 25F of the slowest speed grade, with `synth_ecp5`:
 | --- | --- | --- | --- |
 | Ferrite | 2050 | 101.7 MHz | 94.4 to 104.9 |
 | Yosys | 1969 | 98.3 MHz | 96.8 to 103.8 |
+| Ferrite, with hardware multiplication | 2254 | 88.9 MHz | 88.2 to 90.3 |
+| Yosys, with hardware multiplication | 2196 | 84.2 MHz | 81.3 to 85.1 |
 | Ferrite, without LUT memory | 3270 | 97.2 MHz | 91.8 to 101.2 |
 | Yosys, without LUT memory | 3635 | 95.0 MHz | 92.8 to 100.6 |
 
 Both keep the registers of the core in LUT memory. Ferrite needs 4 % more LUTs than Yosys there, and 10 % fewer without
-it, in the first version for this FPGA. The clocks are equal within the spread. LUTs count those in carry cells and
+it, in the first version for this FPGA. Those clocks are equal within the spread. With hardware multiplication, both use
+4 multipliers, and Ferrite's result is 6 % faster with 3 % more LUTs. LUTs count those in carry cells and
 memory. LUTs with 5 inputs, which consist of two, make logic without adders about
 9 % faster than with 4 alone.
 
