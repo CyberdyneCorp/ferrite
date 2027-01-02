@@ -31,12 +31,16 @@ Both mappers SHALL use the same cut enumeration.
 - **WHEN** both mappers run on one AIG with the same cut limits
 - **THEN** they SHALL choose from identical cut sets
 
-### Requirement: Cell netlists have a bounded depth
-The cell mapper SHALL reduce area only as far as the result stays within 10 % of the depth, in cells, that it reaches when it maps for depth.
+### Requirement: Cell netlists have bounded paths
+The cell mapper SHALL reduce area only as far as the longest path stays within 10 % of the one that it reaches when it maps for speed. It SHALL add up the delays that the library gives for a small load, or count cells if the library lacks them.
 
 #### Scenario: Multiplier
 - **WHEN** a multiplier is mapped to cells
-- **THEN** its depth SHALL be at most 1.1 times that of the mapping for depth
+- **THEN** its longest path SHALL be at most 1.1 times that of the mapping for speed, by the mapper's own measure
+
+#### Scenario: Slow gate
+- **WHEN** one gate takes longer than several others that do the same together
+- **THEN** it SHALL not be used on the longest path
 
 ### Requirement: Cells of iCE40 FPGAs
 The mapper SHALL map logic and flip-flops to the cells `SB_LUT4` and `SB_DFF` with its variants.

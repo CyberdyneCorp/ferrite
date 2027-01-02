@@ -18,17 +18,17 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Depth | 7 | 7 | equal |
 | PicoRV32, sky130 | Time | 0.143 s | 2.25 s | 16 times as fast |
 | | Memory | 23 MB | 63 MB | |
-| | Area | 76 670 µm² | 78 792 µm² | 2.7 % better |
-| | Cells | 6826 | 6066 | **13 % more** |
-| | Longest path | 3.02 ns | 5.74 ns | 47 % better |
+| | Area | 77 275 µm² | 78 792 µm² | 1.9 % better |
+| | Cells | 6986 | 6066 | **15 % more** |
+| | Longest path | 2.67 ns | 5.74 ns | 53 % better |
 | 16 multipliers of 32 bits, LUT4 | Time | 0.639 s | 5.09 s | 8 times as fast |
 | | Memory | 90 MB | 387 MB | |
 | | LUTs | 43 856 | 46 352 | 5.4 % better |
 | | Depth | 16 | 17 | better |
-| 16 multipliers of 32 bits, sky130 | Time | 1.55 s | 25.9 s | 17 times as fast |
+| 16 multipliers of 32 bits, sky130 | Time | 1.64 s | 26.1 s | 16 times as fast |
 | | Memory | 134 MB | 779 MB | |
-| | Area | 567 344 µm² | 581 526 µm² | 2.4 % better |
-| | Longest path | 4.85 ns | 10.10 ns | 52 % better |
+| | Area | 573 050 µm² | 581 526 µm² | 1.5 % better |
+| | Longest path | 4.64 ns | 10.10 ns | 54 % better |
 | biRISC-V core, LUT4 | Time | 0.666 s | 19.2 s | 29 times as fast |
 | | Memory | 51 MB | 284 MB | |
 | | LUTs | 21 112 | 24 873 | 15.1 % better |
@@ -36,10 +36,10 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | biRISC-V core, LUT6 | Time | 0.824 s | 19.3 s | 23 times as fast |
 | | LUTs | 15 141 | 17 696 | 14.4 % better |
 | | Depth | 23 | 38 | better |
-| biRISC-V core, sky130 | Time | 1.40 s | 51.6 s | 37 times as fast |
+| biRISC-V core, sky130 | Time | 1.48 s | 52.0 s | 35 times as fast |
 | | Memory | 96 MB | 338 MB | |
-| | Area | 439 478 µm² | 457 972 µm² | 4.0 % better |
-| | Longest path | 11.18 ns | 15.52 ns | 28 % better |
+| | Area | 442 039 µm² | 457 972 µm² | 3.5 % better |
+| | Longest path | 9.46 ns | 15.52 ns | 39 % better |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
 runs on demand only, with `just biriscv`, and each tool ran once.
@@ -125,8 +125,10 @@ Now 12 of the 16 are, which took PicoRV32 from 9 to 8 levels of LUT5, from 8 to 
 20 cells, and the multipliers from 12 to 11 levels of LUT6. Mapping takes up to 40 % longer. Keeping 200 for
 each node would gain no more depth for PicoRV32 in LUTs, and about 1 % of area in cells.
 
-For cells, the mapper allows 10 % more than the least depth to save area. Before, it did not look at depth,
-which gave 18 cells for PicoRV32, 34 for the multipliers and 119 for the biRISC-V core.
+For cells, the mapper allows paths 10 % longer than the shortest to save area. It used to count cells on a path. Now it adds up their
+delays, all with the same small load, as strengths and buffers that suit the real one are chosen later. That made the
+longest path 13 % shorter on average over five designs, for 1 % more area and 7 % more time. Without the 10 %, it would be another
+4 % shorter, for 2 % more area.
 
 Loops that look for an entry, and long `else if`, used to become one multiplexer after the other. They are
 trees now, which took the biRISC-V core from 57 to 33 levels of LUT4, and from 99 to 45 cells. PicoRV32
@@ -205,19 +207,21 @@ netlists. With a clock of 5 ns:
 
 | | Ferrite | Yosys | |
 | --- | --- | --- | --- |
-| Cells | 97 208 µm² | 103 149 µm² | 5.8 % better |
-| Wires | 372 mm | 400 mm | 6.8 % better |
-| Shortest period between registers | 4.47 ns | 5.96 ns | 25 % better |
-| Shortest period with inputs and outputs | 5.21 ns | 6.30 ns | 17 % better |
-| Power | 48.3 mW | 47.6 mW | 1.4 % worse |
+| Cells | 103 487 µm² | 103 149 µm² | equal |
+| Wires | 371 mm | 400 mm | 7.2 % better |
+| Shortest period between registers | 4.17 ns | 5.96 ns | 30 % better |
+| Shortest period with inputs and outputs | 4.46 ns | 6.30 ns | 29 % better |
+| Power | 49.4 mW | 47.6 mW | **3.8 % worse** |
 
-The periods are those of the typical corner, for which LibreLane optimizes. It stops as soon as the clock is met, so a
-slow clock says little about a netlist: in an earlier version, Yosys had up to 1.3 ns more to spare at 10 to 20 ns, and
-missed the clock at 5 ns by more. At 20 ns, that version finished without errors in all nine corners. At 5 ns, neither
-netlist meets the slowest corner.
+The periods are those of the typical corner, for which LibreLane optimizes. At 5 ns, neither netlist meets the slowest corner. At
+20 ns, Ferrite's does, with 7.28 ns to spare in the slowest of nine corners and no errors, where that of Yosys misses by 1.37 ns. It then has
+94 549 µm² of cells, and that of Yosys 103 081 µm².
 
-biRISC-V was only taken to the clock trees, for 12 ns. There the longest path between registers takes 11.2 ns with Ferrite and
-14.3 ns with Yosys, and the cells 527 064 and 564 848 µm².
+biRISC-V was only taken to the clock trees, for 12 ns. There the longest path between registers takes 8.2 ns with Ferrite and
+14.3 ns with Yosys, and the cells 531 721 and 564 848 µm².
+
+When the mapper counted cells instead of delays, PicoRV32 took 97 208 µm² and 5.21 ns. Before LibreLane repairs the timing, both
+netlists have the same area. It then makes more cells stronger in the faster one, as that still helps.
 
 ### With clock gates
 
@@ -226,11 +230,11 @@ with groups of at least 4:
 
 | Cells | Ferrite | with gates | Yosys | with gates |
 | --- | --- | --- | --- | --- |
-| PicoRV32 | 78 056 µm² | **64 228 µm²** | 78 995 µm² | 66 538 µm² |
-| biRISC-V | 444 169 µm² | **400 744 µm²** | 456 703 µm² | 405 200 µm² |
+| PicoRV32 | 78 704 µm² | **64 367 µm²** | 78 995 µm² | 66 538 µm² |
+| biRISC-V | 445 733 µm² | **403 339 µm²** | 456 703 µm² | 405 200 µm² |
 
 Ferrite's netlists are those for layout here. LibreLane's own synthesis has no clock gates, so its layouts can only be compared with
-those of Ferrite without them. PicoRV32 at 5 ns:
+those of Ferrite without them. PicoRV32 at 5 ns, before the mapper used delays:
 
 | | Without | With gates |
 | --- | --- | --- |

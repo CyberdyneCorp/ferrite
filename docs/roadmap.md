@@ -25,11 +25,10 @@ carry chains and its registers in block RAM, and products use the multipliers of
 an ECP5, all of that works too, and small arrays use LUT memory. What is left is the run on a board, which needs
 someone who has one.
 
-M4 has started: Ferrite finds the longest path through library cells and agrees with OpenSTA. It
-adds buffers and chooses strengths, which halves the clock period on two of three designs compared with Yosys, in less
-area. LibreLane
-accepts the netlist of PicoRV32 and finishes its layout without errors. Finished
-layouts are smaller and faster than with Yosys. On request it adds clock gates. Gates chosen for speed are next.
+M4 is done: Ferrite finds the longest path through library cells and agrees with OpenSTA. It chooses gates for their delay,
+adds buffers and clock gates, and chooses strengths. Clock periods are 39 to 54 % shorter than with Yosys on three designs, in less
+area. LibreLane finishes the layout of PicoRV32 without errors at 20 ns. At 5 ns, its layout is 29 % faster than with
+Yosys, in the same area.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
