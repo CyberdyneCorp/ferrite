@@ -16,6 +16,7 @@ that the check finds errors at all.
 
 import argparse
 import concurrent.futures
+import functools
 import json
 import os
 import pathlib
@@ -273,8 +274,8 @@ def unknown_without_match(text):
     """Makes full cases in RTLIL assign unknown values when no arm matches.
 
     Yosys itself takes the last arm then, which is only one of the right answers. So the attribute
-    has another name here, and Yosys adds a default arm that keeps all values. It has no source line,
-    unlike default arms of the source, and is replaced.
+    has another name here, and Yosys adds a default arm that keeps all values. It has no
+    attributes, unlike default arms of the source, which have a source line, and is replaced.
     """
     wires = {}
     for line in re.findall(r"^  wire (.*)$", text, re.M):
@@ -296,7 +297,7 @@ def unknown_without_match(text):
         elif inner and inner["replaced"]:
             continue
         elif inner and inner["full"] and depth == inner["depth"] + 2 and word == "case" \
-                and not before.startswith("attribute \\src"):
+                and not before.startswith("attribute "):
             inner["replaced"] = True
             out.append(line)
             out += [f"{' ' * (depth + 2)}assign {target} {width}'{'x' * width}"
@@ -309,6 +310,12 @@ def unknown_without_match(text):
         out.append(line)
         before = word
     return "\n".join(out) + "\n"
+
+
+@functools.cache
+def readable_names():
+    """The option for full names in RTLIL. Older versions of Yosys lack it and always write them."""
+    return "-readable" if "-readable" in run(["yosys", "-p", "help write_rtlil"], 60) else ""
 
 
 def to_gates(read, top, out, timeout, verify=""):
@@ -339,7 +346,7 @@ def prove(design, includes, top, netlist, liberty, folder, promised, timeout):
     processes, renamed = folder / "source.il", folder / "source.v"
     renamed.write_text(re.sub(r"\bfull_case\b", FULL_CASE, design.read_text(errors="replace")))
     run(["yosys", "-q", "-p", f"read_verilog -I {includes} {renamed}; hierarchy -check -top {top}; "
-         f"write_rtlil {processes}"], timeout)
+         f"write_rtlil {readable_names()} {processes}"], timeout)
     processes.write_text(unknown_without_match(processes.read_text()))
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         source = pool.submit(to_gates, f"read_rtlil {processes}", top, folder / "gold.json",
