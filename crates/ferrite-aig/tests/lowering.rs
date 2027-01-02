@@ -2,8 +2,8 @@
 
 #![allow(clippy::unwrap_used, reason = "a failure is the result of the test")]
 
-use ferrite_aig::{Aig, Lit, LowerError, Network, balance, lower};
-use ferrite_ir::{Direction, Driver, Graph, Module, Port, Value, Wire, WireId};
+use ferrite_aig::{Aig, Lit, LowerError, Network, Reads, balance, lower};
+use ferrite_ir::{Direction, Driver, Graph, Module, Op, Port, Value, Wire, WireId};
 use proptest::prelude::*;
 
 fn port(name: &str, direction: Direction, width: u32, value: Option<Value>) -> Port {
@@ -40,11 +40,19 @@ fn check(
     want: u64,
     build: impl FnOnce(&mut Graph, &[Value]) -> Value,
 ) {
-    let network = lower(&module(widths, build)).unwrap();
-    assert_eq!(run(&network, inputs), want, "lowered");
-    let balanced = balance(&network);
-    assert_eq!(run(&balanced, inputs), want, "balanced");
-    assert!(balanced.depth() <= network.depth());
+    let module = module(widths, build);
+    let decoded = (1..6).map(|index_bits| Reads::Decoded { index_bits });
+    for reads in decoded.chain([Reads::Tree]) {
+        let network = lower(&module, reads).unwrap();
+        assert_eq!(run(&network, inputs), want, "lowered with {reads:?}");
+        let balanced = balance(&network);
+        assert_eq!(run(&balanced, inputs), want, "balanced with {reads:?}");
+        assert!(balanced.depth() <= network.depth());
+        // Other operations do not depend on this.
+        if !module.graph.nodes().iter().any(|node| matches!(node.op, Op::Select { .. })) {
+            break;
+        }
+    }
 }
 
 fn mask(width: u32) -> u64 {
@@ -163,13 +171,13 @@ fn a_word_may_depend_on_its_lower_bits() {
         let shifted = graph.concat(&[inputs[0], low]);
         graph.not(shifted)
     });
-    assert_eq!(run(&lower(&module).unwrap(), &[0]), 0x55);
+    assert_eq!(run(&lower(&module, Reads::Tree).unwrap(), &[0]), 0x55);
 }
 
 #[test]
 fn reports_loops() {
     let module = through_wire(1, |graph, inputs, wire| graph.and(inputs[0], wire));
-    let error = lower(&module).unwrap_err();
+    let error = lower(&module, Reads::Tree).unwrap_err();
     assert_eq!(error, LowerError::Loop { names: vec!["`w`".into()] });
 }
 
@@ -177,5 +185,5 @@ fn reports_loops() {
 fn undriven_outputs_are_zero() {
     let mut module = module(&[1], |graph, _| graph.wire(WireId(0), 1));
     module.wires.push(Wire { name: "w".into(), width: 1, drivers: Vec::new() });
-    assert_eq!(lower(&module).unwrap().ports[1].bits, [Lit::FALSE]);
+    assert_eq!(lower(&module, Reads::Tree).unwrap().ports[1].bits, [Lit::FALSE]);
 }

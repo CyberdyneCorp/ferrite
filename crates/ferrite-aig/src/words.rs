@@ -36,6 +36,23 @@ pub(crate) fn shift(
     row.iter().map(|&bit| aig.mux(far, fill, bit)).collect()
 }
 
+/// How to build reads from many words, which takes much of the area of processors. Which form is
+/// small depends on what the logic is mapped to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    /// A tree of choices between two bits.
+    Tree,
+    /// One line for each value of some bits of the index, which all bits of the result share, and an
+    /// AND for each line and bit.
+    Decoded {
+        /// Bits of the index for which there are lines. More of them need another step.
+        index_bits: usize,
+    },
+}
+
+/// Lines cost about as much as they save in reads that are narrower.
+const MIN_DECODED_WIDTH: usize = 4;
+
 /// Reads `width` bits at `index * stride`. What lies outside is unknown.
 pub(crate) fn select(
     aig: &mut Aig,
@@ -43,23 +60,55 @@ pub(crate) fn select(
     index: &[Lit],
     stride: usize,
     width: usize,
+    reads: Reads,
 ) -> Vec<Lit> {
     let places = word.len().div_ceil(stride);
-    let stages = (places.next_power_of_two().trailing_zeros() as usize).min(index.len());
+    let mut left = (places.next_power_of_two().trailing_zeros() as usize).min(index.len());
+    let step = match reads {
+        Reads::Decoded { index_bits } if width >= MIN_DECODED_WIDTH => index_bits.max(1),
+        _ => 1,
+    };
     let mut row = word.to_vec();
-    for stage in (0..stages).rev() {
-        let distance = stride << stage;
-        let needed = distance - stride + width;
-        row = (0..needed)
-            .map(|at| {
-                let near = row.get(at).copied().unwrap_or(Lit::UNKNOWN);
-                let far = row.get(at + distance).copied().unwrap_or(Lit::UNKNOWN);
-                aig.mux(index[stage], far, near)
-            })
-            .collect();
+    while left > 0 {
+        let index = &index[left - step.min(left)..left];
+        left -= index.len();
+        let distance = stride << left;
+        let bit = |at: usize| row.get(at).copied().unwrap_or(Lit::UNKNOWN);
+        let needed = 0..distance - stride + width;
+        row = if let [index] = *index {
+            needed.map(|at| aig.mux(index, bit(at + distance), bit(at))).collect()
+        } else {
+            let lines = decode(aig, index);
+            needed.map(|at| read_line(aig, &lines, |line| bit(at + line * distance))).collect()
+        };
     }
     row.resize(width, Lit::UNKNOWN);
     row
+}
+
+/// A literal for each value of an index, which holds for that value only.
+fn decode(aig: &mut Aig, index: &[Lit]) -> Vec<Lit> {
+    match *index {
+        [] => vec![Lit::TRUE],
+        [bit] => vec![!bit, bit],
+        _ => {
+            let (low, high) = index.split_at(index.len() / 2);
+            let (low, high) = (decode(aig, low), decode(aig, high));
+            let mut lines = Vec::with_capacity(low.len() * high.len());
+            for &high in &high {
+                lines.extend(low.iter().map(|&low| aig.and(high, low)));
+            }
+            lines
+        }
+    }
+}
+
+/// The bit whose line is on.
+fn read_line(aig: &mut Aig, lines: &[Lit], bit: impl Fn(usize) -> Lit) -> Lit {
+    let bits = lines.iter().enumerate().map(|(at, &line)| (line, bit(at)));
+    let known = bits.filter(|(_, bit)| *bit != Lit::UNKNOWN);
+    let terms: Vec<Lit> = known.map(|(line, bit)| aig.and(line, bit)).collect();
+    aig.reduce(&terms, Lit::UNKNOWN, Aig::or)
 }
 
 /// Whether a word equals a number, in two's complement. The checks of nearby numbers share gates.

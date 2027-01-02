@@ -9,7 +9,7 @@ use std::fmt;
 use ferrite_ir::{Direction, Graph, Module, Op, Value};
 
 use crate::arithmetic::{add, divide, less, mul, sub};
-use crate::words::{Shift, insert, select, shift};
+use crate::words::{Reads, Shift, insert, select, shift};
 use crate::{Aig, Flop, Lit, Network, NetworkPort};
 
 /// Why a module has no logic.
@@ -45,8 +45,8 @@ const MAX_BITS: usize = 1 << 30;
 /// # Errors
 ///
 /// When the module has a combinational loop, or is too large.
-pub fn lower(module: &Module) -> Result<Network, LowerError> {
-    let mut draft = Draft::new(module)?;
+pub fn lower(module: &Module, reads: Reads) -> Result<Network, LowerError> {
+    let mut draft = Draft::new(module, reads)?;
     for index in 0..module.graph.nodes().len() {
         if draft.live[index] {
             let bits = draft.operation(Value(index as u32));
@@ -68,6 +68,7 @@ enum Source {
 
 struct Draft<'a> {
     module: &'a Module,
+    reads: Reads,
     aig: Aig,
     live: Vec<bool>,
     /// Where the bits of each value start in `bits`.
@@ -80,7 +81,7 @@ struct Draft<'a> {
 }
 
 impl<'a> Draft<'a> {
-    fn new(module: &'a Module) -> Result<Self, LowerError> {
+    fn new(module: &'a Module, reads: Reads) -> Result<Self, LowerError> {
         let live = find_live(module);
         let nodes = module.graph.nodes().iter().zip(&live);
         let bits = nodes.filter(|(_, live)| **live).map(|(node, _)| node.width as usize);
@@ -89,6 +90,7 @@ impl<'a> Draft<'a> {
         }
         Ok(Self {
             module,
+            reads,
             aig: Aig::default(),
             starts: vec![0; live.len()],
             live,
@@ -174,7 +176,7 @@ impl<'a> Draft<'a> {
             Op::ShiftRightSigned(a, by) => self.shift(a, by, Shift::Right, true),
             Op::Select { of, index, stride } => {
                 let (word, index) = (self.word(of), self.word(index));
-                select(&mut self.aig, &word, &index, stride as usize, width)
+                select(&mut self.aig, &word, &index, stride as usize, width, self.reads)
             }
             Op::Insert { of, index, data, stride, lo } => {
                 let (word, index, data) = (self.word(of), self.word(index), self.word(data));
