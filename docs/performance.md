@@ -21,6 +21,7 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Area | 74 470 µm² | 77 185 µm² | 3.5 % better |
 | | Cells | 6385 | 5687 | **12 % more** |
 | | Depth | 15 | 22 | better |
+| | Longest path | 7.71 ns | 12.80 ns | better |
 | 16 multipliers of 32 bits, LUT4 | Time | 0.639 s | 5.09 s | 8 times as fast |
 | | Memory | 90 MB | 387 MB | |
 | | LUTs | 43 856 | 46 352 | 5.4 % better |
@@ -29,6 +30,7 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Memory | 127 MB | 780 MB | |
 | | Area | 536 795 µm² | 567 135 µm² | 5.3 % better |
 | | Depth | 23 | 44 | better |
+| | Longest path | 5.50 ns | 11.49 ns | better |
 | biRISC-V core, LUT4 | Time | 0.666 s | 19.2 s | 29 times as fast |
 | | Memory | 51 MB | 284 MB | |
 | | LUTs | 21 112 | 24 873 | 15.1 % better |
@@ -40,9 +42,14 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Memory | 92 MB | 338 MB | |
 | | Area | 424 067 µm² | 438 006 µm² | 3.2 % better |
 | | Depth | 45 | 62 | better |
+| | Longest path | 190 ns | 97 ns | **twice as long** |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
 runs on demand only, with `just biriscv`, and each tool ran once.
+
+The longest paths are those that OpenSTA finds for both netlists, without buffers or stronger cells. In Ferrite's
+biRISC-V, one of the smallest inverters drives 5376 inputs, which alone takes 112 ns. Buffers are the next step of the
+[roadmap](roadmap.md).
 
 The ratio of the times depends on the load of the machine, and varies by about a factor of two.
 
@@ -203,8 +210,8 @@ A GPU will pay off when later milestones simulate many times with one open devic
 - **More cells are not counted against area.** Building enables from plain flip-flops and logic would take
   PicoRV32 down by another 3 %, as sky130's flip-flop with enable is large. It would also need 42 % more
   cells, and thus more wires and power, so Ferrite does not do it.
-- Delay in nanoseconds is not compared. Cells are chosen for area only, always in the smallest
-  strength, and without regard to load.
+- Cells are chosen for area only, always in the smallest strength, and without regard to load. Yosys does the same
+  unless it is given a driving cell.
 - Yosys runs its general `synth` script, which also looks for state machines and shared arithmetic.
 - The memory of ABC, which Yosys starts as another program, is not included.
 

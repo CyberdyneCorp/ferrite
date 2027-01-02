@@ -26,6 +26,9 @@ pub(crate) struct Job {
     /// Do not use these cells. `*` stands for any text.
     #[arg(long, value_name = "PATTERN", requires = "liberty")]
     dont_use: Vec<String>,
+    /// Load of each output in picofarads, for the longest path. Default: four small inverters.
+    #[arg(long, value_name = "PF", requires = "liberty", value_parser = parse_load)]
+    output_load: Option<f32>,
     /// Define a macro.
     #[arg(short = 'D', value_name = "NAME[=VALUE]")]
     defines: Vec<String>,
@@ -149,7 +152,11 @@ impl Job {
             .or_else(|| std::thread::available_parallelism().map(std::num::NonZeroUsize::get).ok());
         let mut simulator = ChosenSimulator::new(self.gpu, threads.unwrap_or(1));
         let sweep = SweepSettings { simulator: &mut simulator, batches: self.batches };
-        let settings = Settings { target, sweep: (!self.no_sweep).then_some(sweep) };
+        let settings = Settings {
+            target,
+            sweep: (!self.no_sweep).then_some(sweep),
+            output_load: self.output_load,
+        };
         let result = synthesize(module, settings, &mut |stage| clock.lap(stage.name()));
         if let Some(warning) = simulator.warning() {
             (clock.report)(Event::Message(warning.to_owned()));
@@ -227,6 +234,11 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
         let _ = fs::remove_file(&temporary);
         format!("{}: {error}", path.display())
     })
+}
+
+fn parse_load(text: &str) -> Result<f32, String> {
+    let load = text.parse::<f32>().ok().filter(|load| load.is_finite() && *load >= 0.0);
+    load.ok_or_else(|| "must be a number, not below 0".to_owned())
 }
 
 /// Whether a name fits a pattern in which `*` stands for any text.

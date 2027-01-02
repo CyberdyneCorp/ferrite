@@ -25,6 +25,9 @@ carry chains and its registers in block RAM, and products use the multipliers of
 an ECP5, all of that works too, and small arrays use LUT memory. What is left is the run on a board, which needs
 someone who has one.
 
+M4 has started: Ferrite finds the longest path through library cells and agrees with OpenSTA. Buffers and stronger cells
+are next.
+
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
 T1 is done. Starting runs when a file changes, and browsing the netlist, may follow. The libraries stay

@@ -5,5 +5,8 @@ mod function;
 mod library;
 mod syntax;
 
+mod timing;
+
 pub use library::{FlipFlop, Gate, Library};
 pub use syntax::LibertyError;
+pub use timing::{Arc, CellTiming, Check, PinLoad, Sense, Table, WireLoad};
