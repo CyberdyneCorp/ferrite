@@ -16,18 +16,19 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | PicoRV32, LUT6 | Time | 0.059 s | 1.35 s | 23 times as fast |
 | | LUTs | 2080 | 2192 | 5.1 % better |
 | | Depth | 7 | 7 | equal |
-| PicoRV32, sky130 | Time | 0.107 s | 2.12 s | 20 times as fast |
+| PicoRV32, sky130 | Time | 0.114 s | 2.11 s | 19 times as fast |
 | | Memory | 20 MB | 62 MB | |
-| | Area | 74 410 µm² | 77 185 µm² | 3.6 % better |
-| | Cells | 6437 | 5687 | **13 % more** |
-| | Depth | 18 | 22 | better |
+| | Area | 74 471 µm² | 77 185 µm² | 3.5 % better |
+| | Cells | 6386 | 5687 | **12 % more** |
+| | Depth | 15 | 22 | better |
 | 16 multipliers of 32 bits, LUT4 | Time | 0.639 s | 5.09 s | 8 times as fast |
 | | Memory | 90 MB | 387 MB | |
 | | LUTs | 43 856 | 46 352 | 5.4 % better |
 | | Depth | 16 | 17 | better |
-| 16 multipliers of 32 bits, sky130 | Time | 1.44 s | 24.1 s | 17 times as fast |
+| 16 multipliers of 32 bits, sky130 | Time | 1.31 s | 24.0 s | 18 times as fast |
 | | Memory | 127 MB | 780 MB | |
-| | Area | 532 230 µm² | 567 135 µm² | 6.2 % better |
+| | Area | 536 795 µm² | 567 135 µm² | 5.3 % better |
+| | Depth | 23 | 44 | better |
 
 | biRISC-V core, LUT4 | Time | 0.683 s | 19.3 s | 28 times as fast |
 | | Memory | 50 MB | 285 MB | |
@@ -36,10 +37,10 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | biRISC-V core, LUT6 | Time | 0.833 s | 19.5 s | 23 times as fast |
 | | LUTs | 15 040 | 17 696 | 15.0 % better |
 | | Depth | 39 | 38 | **3 % worse** |
-| biRISC-V core, sky130 | Time | 1.28 s | 49.5 s | 39 times as fast |
+| biRISC-V core, sky130 | Time | 1.27 s | 49.5 s | 39 times as fast |
 | | Memory | 91 MB | 338 MB | |
-| | Area | 421 503 µm² | 438 006 µm² | 3.8 % better |
-| | Depth | 119 | 62 | **92 % worse** |
+| | Area | 423 257 µm² | 438 006 µm² | 3.4 % better |
+| | Depth | 99 | 62 | **60 % worse** |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
 runs on demand only, with `just biriscv`, and each tool ran once.
@@ -59,6 +60,9 @@ The mapper keeps 16 ways to cover each node. It used to keep 12, of which only o
 Now 12 of the 16 are, which took PicoRV32 from 9 to 8 levels of LUT5, from 8 to 7 of LUT6 and from 22 to
 20 cells, and the multipliers from 12 to 11 levels of LUT6. Mapping takes up to 40 % longer. Keeping 200 for
 each node would gain no more depth for PicoRV32 in LUTs, and about 1 % of area in cells.
+
+For cells, the mapper allows 10 % more than the least depth to save area. Before, it did not look at depth,
+which gave 18 cells for PicoRV32, 34 for the multipliers and 119 for the biRISC-V core.
 
 ## Sums and comparisons
 
@@ -132,8 +136,8 @@ A GPU will pay off when later milestones simulate many times with one open devic
   only after placement and routing.
 - ABC restructures logic more thoroughly. Designs without large register files gain less from Ferrite.
 - Nine cases from three designs are few, and none of them is very large.
-- **Depth in cells can be much worse.** The biRISC-V core shows it, and PicoRV32 does not. This is the open
-  part of milestone M2.
+- **Depth in cells can be much worse.** In the biRISC-V core, a loop over 32 entries stays a chain of 32
+  multiplexers. This is the open part of milestone M2.
 - **More cells are not counted against area.** Building enables from plain flip-flops and logic would take
   PicoRV32 down by another 3 %, as sky130's flip-flop with enable is large. It would also need 42 % more
   cells, and thus more wires and power, so Ferrite does not do it.

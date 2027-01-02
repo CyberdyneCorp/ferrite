@@ -1,0 +1,3 @@
+- [x] 1.1 Latest times for both phases of each node
+- [x] 1.2 Tolerance, measured on three designs
+- [x] 1.3 Regression test and documentation

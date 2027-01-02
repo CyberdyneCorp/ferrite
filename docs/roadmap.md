@@ -17,7 +17,7 @@ far; later ones are direction, not commitment.
 | **M8** Huge designs | Partitioned, hierarchical and incremental synthesis | Multi-million-gate designs within stated memory bounds |
 
 M2 meets its goal with PicoRV32, a bank of multipliers and the biRISC-V core, except for one result: in sky130
-cells, the biRISC-V core is almost twice as deep as with Yosys and ABC. That has to be solved first.
+cells, the biRISC-V core is 60 % deeper than with Yosys and ABC. That has to be solved first.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
