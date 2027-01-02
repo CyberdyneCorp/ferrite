@@ -34,3 +34,15 @@ fn cells_stay_shallow() {
     let found = depth(source, Target::Cells(&library));
     assert!(found <= 20, "{found} cells");
 }
+
+/// Regression: a loop that looks for an entry became a chain as long as the loop.
+#[test]
+fn loops_that_search_stay_shallow() {
+    let source = "module top(input [31:0] hit, input [255:0] words, output reg [7:0] y);
+                  integer i;
+                  always @* begin y = 0;
+                    for (i = 0; i < 32; i = i + 1) if (hit[i]) y = words[8*i +: 8]; end
+                  endmodule";
+    let found = depth(source, Target::Luts(4));
+    assert!(found <= 7, "{found} levels");
+}

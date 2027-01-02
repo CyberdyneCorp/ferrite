@@ -1,0 +1,3 @@
+- [x] 1.1 Find chains and build them as trees
+- [x] 1.2 Property test, test design and a test for depth
+- [x] 1.3 Documentation

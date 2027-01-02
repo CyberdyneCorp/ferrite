@@ -10,6 +10,7 @@ use std::fmt;
 use ferrite_ir::{Direction, Graph, Module, Op, Value};
 
 use crate::arithmetic::{Columns, Comparison, divide, less};
+use crate::choices::{Chains, Part, Step, choose};
 use crate::sums::{Choice, Sums, Term};
 use crate::words::{Reads, Shift, insert, select, shift};
 use crate::{Aig, Flop, Lit, Network, NetworkPort};
@@ -61,7 +62,7 @@ pub fn lower(module: &Module, style: Style) -> Result<Network, LowerError> {
     let mut draft = Draft::new(module, &uses, style)?;
     for index in 0..module.graph.nodes().len() {
         let value = Value(index as u32);
-        if uses[index] > 0 && !draft.sums.is_inner(value) {
+        if uses[index] > 0 && !draft.sums.is_inner(value) && !draft.chains.is_inner(value) {
             let bits = draft.operation(value);
             draft.starts[index] = draft.bits.len() as u32;
             draft.bits.extend(bits);
@@ -88,6 +89,7 @@ struct Draft<'a> {
     aig: Aig,
     uses: &'a [u32],
     sums: Sums<'a>,
+    chains: Chains<'a>,
     /// Operands whose differences are in the logic.
     compared: HashSet<[Value; 2]>,
     /// Where the bits of each value start in `bits`.
@@ -106,12 +108,14 @@ impl<'a> Draft<'a> {
         if bits.sum::<usize>() > MAX_BITS {
             return Err(LowerError::TooLarge);
         }
+        let sums = Sums::new(&module.graph, uses);
         Ok(Self {
             module,
             style,
             aig: Aig::default(),
             uses,
-            sums: Sums::new(&module.graph, uses),
+            chains: Chains::new(&module.graph, uses, &sums),
+            sums,
             compared: find_compared(&module.graph, uses),
             starts: vec![NOT_BUILT; uses.len()],
             bits: Vec::new(),
@@ -177,6 +181,9 @@ impl<'a> Draft<'a> {
                 {
                     return self.sum_of_choice(select, &choice);
                 }
+                if let Some((steps, other)) = self.chains.steps(value) {
+                    return self.chain(&steps, other);
+                }
                 self.bitwise(when_true, when_false, |aig, high, low| aig.mux(select, high, low))
             }
             Op::OneHotMux(list) => self.one_hot_mux(self.graph().list(list)),
@@ -216,6 +223,19 @@ impl<'a> Draft<'a> {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The value of the first step that applies, or else another one.
+    fn chain(&mut self, steps: &[Step], other: Value) -> Vec<Lit> {
+        let mut parts: Vec<Part> = steps
+            .iter()
+            .map(|step| Part {
+                applies: self.bit(step.select).flip(!step.wanted),
+                word: self.word(step.value),
+            })
+            .collect();
+        parts.push(Part { applies: Lit::TRUE, word: self.word(other) });
+        choose(&mut self.aig, parts)
     }
 
     fn add_terms(&mut self, columns: &mut Columns, terms: &[Term]) {
