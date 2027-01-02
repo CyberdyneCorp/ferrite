@@ -27,6 +27,9 @@ A read whose address comes from a register is different: the output of the block
 always equal the element with that address. The proof starts from states in which this holds, and shows that it
 holds again after a clock.
 
+GHDL reads designs in VHDL, as a plugin of Yosys. Without it, these proofs are skipped, which the last line says. They
+count neither as proven nor as failed.
+
 A clock gate passes the clock if its enable was 1 before the edge. So a flip-flop behind it is taken as one with the clock
 of the gate that stores its own value while the enable is 0. Nothing else may read the output of a gate.
 """
@@ -66,6 +69,9 @@ ELEMENT = re.compile(r"(.*?)\[(-?\d+)\](?:\[(\d+)\])?")
 EXTRA = re.compile(r"\$(ram\d+\[\d+\]\.(memory\[|RDATA_I|q(\[|$))|ram$|(ram\d+\$)?forward(\[\d+\])?$|data$|"
                    r"written\[\d+\]$|write_\w+\[\d+\]$)")
 ANY_ON_COLLISION = re.compile(r"\bno_rw_check\b")
+
+# GHDL splits an array that is written in parts into one memory for each, with a number.
+LANE = re.compile(r"(.*):(\d+)\[(\d+)\]")
 
 PROMISE = re.compile(r"\bparallel_case\b")
 FULL_CASE = "promised_full_case"
@@ -1060,6 +1066,71 @@ def readable_names():
     return "-readable" if "-readable" in run(["yosys", "-p", "help write_rtlil"], 60) else ""
 
 
+def is_vhdl(design):
+    return design.suffix.lower() in (".vhd", ".vhdl")
+
+
+@functools.cache
+def has_ghdl():
+    """Whether Yosys can read VHDL."""
+    return subprocess.run(["yosys", "-m", "ghdl", "-p", "help ghdl"], capture_output=True).returncode == 0
+
+
+def counts_up(text, name):
+    """Whether the indices of an array in VHDL are `0 to 3` and not `3 downto 0`."""
+    bounds = r"[^;]*?\b(to|downto)\b"
+    leaf = re.escape(name.rpartition(".")[2])
+    found = re.search(rf"\b(?:signal|variable)\b[^:;]*\b{leaf}\b[^:;]*:\s*([\w.]+)\s*(?:\({bounds})?", text, re.I)
+    if not found:
+        return False
+    word = found[2]
+    if not word:
+        kind = re.escape(found[1].rpartition(".")[2])
+        of = re.search(rf"\btype\s+{kind}\s+is\s+array\s*\({bounds}", text, re.I)
+        word = of and of[1]
+    return bool(word) and word.lower() == "to"
+
+
+def add_vhdl_names(source, mapped, memories, text):
+    """Names the bits of arrays in what GHDL made of a design as Ferrite does, with the number of the element first.
+
+    GHDL has one long word for an array that it does not take for a memory, with the leftmost element in the highest
+    bits. Wrong names can only make a proof fail, as all bits are still compared.
+    """
+    nets, used = source["netnames"], {}
+    names = [f"{name}[{at}]" if len(net["bits"]) > 1 else name
+             for name, net in mapped["netnames"].items() for at in range(len(net["bits"]))]
+    names = [name.removesuffix(INVERSE) for name in names] + memories
+    for element in filter(None, map(ELEMENT.fullmatch, names)):
+        if element[3]:
+            used.setdefault(element[1], set()).add((int(element[2]), int(element[3])))
+    added = {}
+    for name, places in used.items():
+        if name in nets:
+            bits = nets[name]["bits"]
+            least, count = max(bit for _, bit in places) + 1, max(number for number, _ in places) + 1
+            width = next((width for width in range(least, len(bits) // count + 1) if len(bits) % width == 0), None)
+            if width is None:
+                continue
+            last = len(bits) // width - 1
+            up = counts_up(text, name)
+            for at, bit in enumerate(bits):
+                number = at // width
+                added[f"{name}[{last - number if up else number}][{at % width}]"] = bit
+    lanes = {}
+    for name in nets:
+        if lane := LANE.fullmatch(name):
+            lanes.setdefault((lane[1], int(lane[3])), []).append((int(lane[2]), name))
+    for (name, number), parts in lanes.items():
+        low = 0
+        for _, part in sorted(parts):
+            for bit in nets[part]["bits"]:
+                added[f"{name}[{number}][{low}]"] = bit
+                low += 1
+    for name, bit in added.items():
+        nets.setdefault(name, {"bits": [bit]})
+
+
 def to_gates(read, top, out, timeout, verify="", memory=""):
     steps = f"{read}; hierarchy -check -top {top}; proc; flatten -noscopeinfo; {memory}memory_collect; memory_map; " \
             f"{verify}techmap -map {ROOT}/tools/pmux.v; simplemap; techmap; simplemap; dffunmap; opt_clean; write_json {out}"
@@ -1178,14 +1249,18 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
              *([declared] if clock_gates else [])], timeout)
     rams = block_rams(netlist), lut_rams(netlist)
     processes, renamed = folder / "source.il", folder / "source.v"
-    renamed.write_text(re.sub(r"\bfull_case\b", FULL_CASE, design.read_text(errors="replace")))
-    if design.suffix == ".sv":
+    vhdl, text = is_vhdl(design), design.read_text(errors="replace")
+    renamed.write_text(re.sub(r"\bfull_case\b", FULL_CASE, text))
+    if vhdl:
+        source = f"ghdl --std=08 {design} -e {top}"
+    elif design.suffix == ".sv":
         source = f"read_slang --single-unit --ignore-assertions -I {includes} --top {top} {design}"
     else:
         source = f"read_verilog -I {includes} {renamed}"
-    run(["yosys", "-q", "-p", f"{source}; hierarchy -check -top {top}; "
+    run(["yosys", *(["-m", "ghdl"] if vhdl else []), "-q", "-p", f"{source}; hierarchy -check -top {top}; "
          f"write_rtlil {readable_names()} {processes}"], timeout)
-    processes.write_text(unknown_without_match(processes.read_text()))
+    if not vhdl:
+        processes.write_text(unknown_without_match(processes.read_text()))
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         source = pool.submit(to_gates, f"read_rtlil {processes}", top, folder / "gold.json",
                              timeout)
@@ -1194,10 +1269,14 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
                              # Joins the write ports that the model of a block RAM has for each bit.
                              "memory_share; ")
         source, mapped = source.result(), mapped.result()
+    if vhdl:
+        memories = [f"{ram.memory}[0][{ram.low + ram.width - 1}]" for ram in rams[0]]
+        memories += [f"{memory}[0][{low + width - 1}]" for _, memory, _, low, width in rams[1]]
+        add_vhdl_names(source, mapped, memories, text)
     if design.suffix == ".sv":
         name_elements(source, design, includes, top, folder)
     free = set()
-    may_collide = not ANY_ON_COLLISION.search(design.read_text(errors="replace"))
+    may_collide = not ANY_ON_COLLISION.search(text)
     while True:
         equal, wrong, detail = compare(source, mapped, folder, promised, free, not liberty,
                                        (*rams, may_collide), clock_gates, options)
@@ -1260,13 +1339,13 @@ def compare(source, mapped, folder, promised, free, keeps_start, rams, clock_gat
 
 
 def top_of(path):
-    first = re.search(r"^// top: (\w+)", path.read_text(errors="replace"), re.M)
+    first = re.search(r"^(?://|--) top: (\w+)", path.read_text(errors="replace"), re.M)
     return first.group(1) if first else path.stem
 
 
 def note_of(design, name):
     """What a comment in a design says about its test, or None."""
-    found = re.search(rf"^// {name}: (.*)$", design.read_text(errors="replace"), re.M)
+    found = re.search(rf"^(?://|--) {name}: (.*)$", design.read_text(errors="replace"), re.M)
     return found and found[1]
 
 
@@ -1285,7 +1364,7 @@ def check(job):
         options = argparse.Namespace(**{**vars(options), "skip": skip})
     liberty = target if isinstance(target, pathlib.Path) else None
     fpga = target in FPGAS
-    label = f"{design.stem} {liberty.stem if liberty else target if fpga else f'lut{target}'}"
+    label = f"{design.name if is_vhdl(design) else design.stem} {liberty.stem if liberty else target if fpga else f'lut{target}'}"
     label += " promised" if promised else ""
     start = time.time()
     with tempfile.TemporaryDirectory() as folder:
@@ -1336,19 +1415,24 @@ def main():
     parser.add_argument("--timeout", type=int, default=50)
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     options = parser.parse_args()
-    designs = options.designs or [
-        *sorted((ROOT / "tests/designs").glob("*.v")), *sorted((ROOT / "tests/designs_sv").glob("*.sv"))]
+    designs = options.designs or [design for folder, kind in (("designs", "v"), ("designs_sv", "sv"), ("designs_vhdl", "vhd"))
+                                  for design in sorted((ROOT / "tests" / folder).glob(f"*.{kind}"))]
     jobs = [(design.resolve(), target, promised, options) for design in designs
             for target in targets_of(design, options) for promised in (False, True)
             if not promised or PROMISE.search(design.read_text(errors="replace"))]
+    skipped = [] if has_ghdl() else [job for job in jobs if is_vhdl(job[0])]
+    for design, target, *_ in skipped:
+        print(f"{'SKIPPED':8} {design.name} {getattr(target, 'stem', target)}: Yosys has no GHDL plugin to read it")
+    jobs = [job for job in jobs if job not in skipped]
     failures = 0
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         for label, good, detail, seconds in pool.map(check, jobs):
             failures += not good
             print(f"{'ok' if good else 'FAILED':8} {label:32} {seconds:5.1f} s  {detail}", flush=True)
     wanted = "changes found" if options.sabotage else "proven equal"
-    print(f"{len(jobs) - failures} of {len(jobs)} {wanted}")
-    return failures > 0
+    print(f"{len(jobs) - failures} of {len(jobs)} {wanted}" +
+          (f", {len(skipped)} in VHDL SKIPPED and not proven" if skipped else ""))
+    return failures > 0 or not jobs
 
 
 if __name__ == "__main__":

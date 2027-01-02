@@ -28,7 +28,7 @@ specs:
     openspec validate --all --strict
 
 # Proves with Yosys and ABC that the netlists of all test designs are right, and that the proof fails
-# for netlists that are wrong.
+# for netlists that are wrong. Designs in VHDL are skipped if Yosys has no GHDL plugin, which the last line tells.
 equivalence:
     cargo build --release
     python3 tools/test_equiv.py

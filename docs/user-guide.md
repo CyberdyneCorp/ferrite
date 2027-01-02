@@ -28,7 +28,7 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | `--max-fanout N` | Cells that one signal may drive, except a clock. Default: 10 with `--for-layout`, else any number |
 | `--clock-gates[=N]` | [Stop the clock](#clock-gates) of registers that share an enable, if there are at least N. Default: 4 |
 | `--for-layout` | For placement and routing: no `assign` and no constants, but buffers and cells for them |
-| `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
+| `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include ``. Only for Verilog |
 | `--no-sweep` | Does not look for equal logic. Faster, but the result is usually larger |
 | `--threads N` | Threads for simulation. Default: all, or fewer if they would need more than 1 GiB |
 | `--gpu off`, `auto` or `on` | Whether a GPU simulates. Default: `off` |
@@ -186,7 +186,6 @@ Everything else is an error with its place in the source. Most likely to matter:
 
 - `inout` ports and values of `z`
 - arrays of instances or gates, and user-defined primitives
-- VHDL
 - signals that need a latch, as they are usually mistakes
 - logic loops without a register
 
@@ -218,6 +217,43 @@ enumerations, and default values of structure members.
 - Registers of types such as `int` and `bit` start with 0 in a simulation, but have no defined value at power-on here.
 - Assigning a number to an enumeration without a cast is accepted.
 - An array at a port of the top module becomes one word, with its first element in the highest bits.
+
+## VHDL
+
+Files that end in `.vhd` or `.vhdl` are read as VHDL-2008. One run takes either VHDL or Verilog files, and a mix is an error
+for now. The order of files and units does not matter. All files belong to the library `work`.
+
+```sh
+ferrite synth alu.vhd cpu.vhd --top cpu --lut 4 -o cpu.json
+```
+
+Supported are entities with generics, architectures, packages, components and entity instances, `block`, all forms of
+`generate`, processes, concurrent, conditional and selected assignments, `if`, `case`, `case?`, loops, functions and
+procedures (also recursive ones with a constant end), aliases, attributes of arrays and types, aggregates, enumerations,
+integers with ranges, records, and arrays of all these. `std_logic_1164` and `numeric_std` are built in, except for functions
+that print.
+
+- **Types and widths must match**, as the language says. A width that does not fit is an error, and nothing is cut or extended
+  silently. `numeric_std` itself cuts numbers that are too large for the other operand, which gives a warning.
+- **Clocks.** The `if` with `rising_edge(clk)`, `falling_edge(clk)` or `clk'event and clk = '1'` must be around everything
+  in a process. Only asynchronous resets with constant values may come before it, as in `if rst ... elsif rising_edge(clk)`, and
+  `and` may add enables. A process may also begin with `wait until rising_edge(clk);`.
+- **Latches are errors**, also for variables that would keep a value in a process without a clock. If the choices of a `case`
+  already cover all values of `'0'` and `'1'`, its `others` does not count, although GHDL reports a latch there.
+- **Enumerations** are numbers in binary, in the order of their declaration. Integers take as many bits as their range
+  needs, and two's complement if it has negative values. Nothing checks at run time that a value stays in its range.
+- **Names.** Registers have the names that GHDL gives them: in lower case, with the labels on the way to them. Bits count from
+  the right end of a vector, whatever its range is. Only the top entity and its ports keep the case of the source.
+- **Unknown values.** `'U'`, `'X'`, `'W'` and `'-'` may become anything. `'Z'`, `'L'` and `'H'` are errors, as there are no
+  tri-state outputs.
+- **Initial values** of signals and variables are used as in Verilog. Without one, a register starts with any value, and
+  not with the leftmost value of its type.
+- **Ignored:** `after`, `assert`, `report`, processes that only do this and then `wait;`, and attributes that the design declares.
+- **Not supported yet:** `inout` ports, records and arrays of words as ports of the top entity, generics without default in the top
+  entity, operators for other types, arrays with several dimensions, resolution functions, shared variables, contexts,
+  configurations, packages with generics, and the packages `math_real`, `textio` and
+  `numeric_std_unsigned`, and those of Synopsys. Each is an error with its place.
+- If an entity has several architectures and the instance names none, the last one is used, with a warning.
 
 ## Differences from Yosys
 
@@ -253,3 +289,7 @@ the sky130 library from `just external`, and the program `sta` in the path or in
 Registers keep their names, so the proof compares the logic between them. For registers that Ferrite
 removed, it proves that they always had one value or did not matter. It needs one source file
 whose top module has the name of the file, or a comment `// top: name`.
+
+For VHDL, GHDL reads the source as a plugin of Yosys. The OSS CAD Suite has it. Without the plugin, these designs are
+skipped, and the last line says so. In these designs, processes with variables need a label, as GHDL gives the registers no
+stable names otherwise. Comments are written as `-- top: name`. Memories must have 0 as their lowest index, or `downto`.

@@ -1,0 +1,19 @@
+[package]
+name = "ferrite-vhdl"
+description = "VHDL-2008 frontend of the Ferrite synthesis tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrite-base.workspace = true
+ferrite-ir.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

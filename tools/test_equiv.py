@@ -7,7 +7,8 @@ import tempfile
 import time
 import unittest
 
-from equiv import EQUAL, Aig, Design, Mismatch, clock_gates_of, first_proof, sabotage
+from equiv import EQUAL, Aig, Design, Mismatch, add_vhdl_names, clock_gates_of, counts_up, first_proof, \
+    note_of, sabotage, top_of
 
 
 def shell(script):
@@ -33,6 +34,45 @@ class FirstProof(unittest.TestCase):
         commands = [shell(f"echo {EQUAL}; exit 1"), shell("exec sleep 9")]
         with self.assertRaises(subprocess.TimeoutExpired):
             first_proof(commands, 1)
+
+
+class VhdlNames(unittest.TestCase):
+    TEXT = """
+      type up_t is array (0 to 3) of word_t;
+      type down_t is array (natural range <>) of word_t;
+      signal a, rise : up_t;
+      signal fall : down_t(3 downto 0);
+    """
+
+    def named(self, name, bits, used):
+        source = {"netnames": {name: {"bits": bits}}}
+        mapped = {"netnames": {one: {"bits": [at]} for at, one in enumerate(used)}}
+        add_vhdl_names(source, mapped, [], self.TEXT)
+        return {one: net["bits"][0] for one, net in source["netnames"].items() if one != name}
+
+    def test_directions_come_from_the_signal_or_its_type(self):
+        for name, up in (("rise", True), ("u.a", True), ("fall", False), ("other", False)):
+            self.assertEqual(counts_up(self.TEXT, name), up, name)
+
+    def test_the_leftmost_element_has_the_highest_bits(self):
+        bits = list(range(10, 18))
+        self.assertEqual(self.named("rise", bits, ["rise[0][1]"])["rise[0][1]"], 17)
+        self.assertEqual(self.named("fall", bits, ["fall[0][1]"])["fall[0][1]"], 11)
+
+    def test_vectors_keep_their_names(self):
+        self.assertEqual(self.named("v", [5, 6], ["v[0]", "v[1]"]), {})
+
+    def test_parts_of_a_memory_are_joined(self):
+        source = {"netnames": {"m:2[3]": {"bits": [7, 8]}, "m:1[3]": {"bits": [4, 5]}}}
+        add_vhdl_names(source, {"netnames": {}}, [], self.TEXT)
+        self.assertEqual([source["netnames"][f"m[3][{at}]"]["bits"] for at in range(4)], [[4], [5], [7], [8]])
+
+    def test_comments_of_both_languages_count(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for mark in ("//", "--"):
+                path = pathlib.Path(folder) / "design"
+                path.write_text(f"{mark} top: cpu\n{mark} targets: ecp5\n")
+                self.assertEqual((top_of(path), note_of(path, "targets")), ("cpu", "ecp5"))
 
 
 class Sabotage(unittest.TestCase):

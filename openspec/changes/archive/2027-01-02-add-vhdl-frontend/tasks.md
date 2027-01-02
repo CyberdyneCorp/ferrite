@@ -1,0 +1,8 @@
+- [x] 1.1 Lexer and parser for VHDL-2008, with limits for nesting
+- [x] 1.2 Types, `std_logic_1164` and `numeric_std`, overloading, and errors for widths and types
+- [x] 1.3 Processes, latches, clocks and resets, loops, functions and procedures
+- [x] 1.4 Entities, components, packages and `generate`
+- [x] 1.5 Tests of what is refused, and property tests with changed sources
+- [x] 2.1 Language by the ending of a file, and an error for both languages, with tests
+- [x] 3.1 Proofs against GHDL with sabotage for 17 designs, and a clear message when the plugin is missing
+- [x] 3.2 CI and documentation

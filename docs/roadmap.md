@@ -34,6 +34,9 @@ M5 has started: the core of [Ibex](https://github.com/lowRISC/ibex) synthesizes 
 LUTs, iCE40, ECP5 and sky130, with its slow multiplier. What is left is Ibex with its register file and clock gate,
 which needs a latch, and interfaces. Ibex also needs 5 to 7 % more area than with Yosys, the first design that does.
 
+M6 has started: designs in VHDL-2008 synthesize, and 18 test designs are proved equal to what GHDL reads. What is left is
+designs that mix VHDL with Verilog, and the constructs that the [user guide](user-guide.md#vhdl) lists as missing.
+
 T1 is done. Starting runs when a file changes, and browsing the netlist, may follow. The libraries stay
 free of it, so that they still build for browsers.
 
