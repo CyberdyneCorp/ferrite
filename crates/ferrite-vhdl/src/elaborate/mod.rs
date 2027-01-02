@@ -23,6 +23,7 @@ mod mask;
 mod moving;
 mod name;
 mod operator;
+mod other;
 mod place;
 mod process;
 mod scope;
@@ -34,7 +35,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use ferrite_base::{Diagnostic, Diagnostics, Interner, SourceMap, Span, Symbol};
-use ferrite_ir::{Bits, Module, Value, WireId};
+use ferrite_ir::{Argument, Bits, Module, OtherLanguage, Part, Value, WireId};
 use rustc_hash::FxHashMap;
 
 use crate::syntax::tree::{Component, Mode, Unit};
@@ -166,12 +167,28 @@ struct Elaborator<'a> {
     copies: u32,
     /// The variable and its first bit for each register of `out`.
     register_places: Vec<(VariableId, u32)>,
+    others: &'a dyn OtherLanguage,
+    /// Instances of modules in another language.
+    parts: Vec<Part>,
 }
 
-/// Elaborates a design. Without `top`, the only entity that no other one uses is taken.
+/// Names of all entities.
+pub(crate) fn entities(units: &[Unit]) -> impl Iterator<Item = Symbol> + Clone {
+    instance::entities(units).map(|unit| unit.name)
+}
+
+/// The units that instances name.
+pub(crate) fn used_units(units: &[Unit]) -> Vec<Symbol> {
+    instance::used_units(units)
+}
+
+/// Elaborates a design. Without `top`, the only entity that no other one uses is taken. The
+/// `arguments` are for its generics.
 pub(crate) fn elaborate(
     units: &[Unit],
     top: Option<&str>,
+    arguments: &[Argument],
+    others: &dyn OtherLanguage,
     names: &mut Interner,
     sources: &SourceMap,
     problems: &mut Diagnostics,
@@ -200,8 +217,10 @@ pub(crate) fn elaborate(
         hierarchy: Vec::new(),
         copies: 0,
         register_places: Vec::new(),
+        others,
+        parts: Vec::new(),
     };
-    elaborator.run(top);
+    elaborator.run(top, arguments);
     (!elaborator.problems.has_errors()).then_some(elaborator.out)
 }
 

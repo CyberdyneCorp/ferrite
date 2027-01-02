@@ -35,8 +35,8 @@ clock gate, and is proven equal for LUTs, iCE40, ECP5 and sky130 with its slow m
 [user guide](user-guide.md#systemverilog) lists as missing may follow. The core alone is 5 to 8 % larger than with
 Yosys for LUT4 and sky130, the first design that is.
 
-M6 has started: designs in VHDL-2008 synthesize, and 18 test designs are proved equal to what GHDL reads. What is left is
-designs that mix VHDL with Verilog, and the constructs that the [user guide](user-guide.md#vhdl) lists as missing.
+M6 is reached: designs in VHDL-2008, and designs that mix it with Verilog in both directions, synthesize and are proven equal to what
+GHDL and Yosys read. The constructs that the [user guide](user-guide.md#vhdl) lists as missing may follow.
 
 T1 is done. Starting runs when a file changes, and browsing the netlist, may follow. The libraries stay
 free of it, so that they still build for browsers.

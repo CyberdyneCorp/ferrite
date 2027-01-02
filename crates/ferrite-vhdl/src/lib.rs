@@ -11,8 +11,10 @@
 mod elaborate;
 mod syntax;
 
-use ferrite_base::{Diagnostic, Diagnostics, Severity, SourceMap};
-use ferrite_ir::Module;
+use std::rc::Rc;
+
+use ferrite_base::{Diagnostic, Diagnostics, Interner, Severity, SourceMap};
+use ferrite_ir::{Argument, Module, OtherLanguage};
 
 /// What to compile, apart from the texts.
 #[derive(Clone, Copy, Debug, Default)]
@@ -37,25 +39,77 @@ pub struct Compiled {
 /// Recursion is bounded, but deep nesting needs up to a few megabytes of stack.
 #[must_use]
 pub fn compile(files: Vec<(String, String)>, options: &Options<'_>) -> Compiled {
-    let mut problems = Diagnostics::default();
-    let mut sources = SourceMap::default();
-    let mut names = syntax::keyword::interner();
-    let mut units = Vec::new();
-    for (name, text) in files {
-        let Some((text, base)) = sources.add(&name, text) else {
-            let message = "the sources are larger than 4 GiB".to_owned();
-            problems.push(Diagnostic { severity: Severity::Error, span: None, message });
-            break;
-        };
-        match syntax::lexer::tokens(&text, base, &mut names) {
-            Ok(tokens) => units.extend(syntax::parser::parse(&tokens, &mut names, &mut problems)),
-            Err(problem) => problems.push(problem),
-        }
-    }
-    let module = if problems.has_errors() {
-        None
-    } else {
-        elaborate::elaborate(&units, options.top, &mut names, &sources, &mut problems)
-    };
+    let (mut problems, mut sources) = (Diagnostics::default(), SourceMap::default());
+    let library = Library::read(files, &mut sources, &mut problems);
+    let module = library
+        .and_then(|library| library.elaborate(options.top, &[], &Nothing, &sources, &mut problems));
     Compiled { module, problems, sources }
+}
+
+/// There is no other language.
+struct Nothing;
+
+impl OtherLanguage for Nothing {
+    fn has(&self, _: &str) -> bool {
+        false
+    }
+
+    fn elaborate(&self, _: &str, _: &[Argument], _: &mut Diagnostics) -> Option<Rc<Module>> {
+        None
+    }
+}
+
+/// Units that are read but not elaborated.
+#[derive(Debug)]
+pub struct Library {
+    units: Vec<syntax::tree::Unit>,
+    names: Interner,
+}
+
+impl Library {
+    /// Reads source texts, and adds them to `sources`. `None` after an error.
+    pub fn read(
+        files: Vec<(String, String)>,
+        sources: &mut SourceMap,
+        problems: &mut Diagnostics,
+    ) -> Option<Self> {
+        let mut names = syntax::keyword::interner();
+        let mut units = Vec::new();
+        for (name, text) in files {
+            let Some((text, base)) = sources.add(&name, text) else {
+                let message = "the sources are larger than 4 GiB".to_owned();
+                problems.push(Diagnostic { severity: Severity::Error, span: None, message });
+                break;
+            };
+            match syntax::lexer::tokens(&text, base, &mut names) {
+                Ok(tokens) => units.extend(syntax::parser::parse(&tokens, &mut names, problems)),
+                Err(problem) => problems.push(problem),
+            }
+        }
+        (!problems.has_errors()).then_some(Self { units, names })
+    }
+
+    /// Names of all entities, in lower case.
+    pub fn entities(&self) -> impl Iterator<Item = &str> + Clone {
+        elaborate::entities(&self.units).map(|name| self.names.name(name))
+    }
+
+    /// Names of the units that instances use, which may be in another language.
+    pub fn used(&self) -> impl Iterator<Item = &str> {
+        elaborate::used_units(&self.units).into_iter().map(|name| self.names.name(name))
+    }
+
+    /// Elaborates an entity, or without `top` the only one that no other one uses. The `sources`
+    /// must be those that it was read from.
+    pub fn elaborate(
+        &self,
+        top: Option<&str>,
+        arguments: &[Argument],
+        others: &dyn OtherLanguage,
+        sources: &SourceMap,
+        problems: &mut Diagnostics,
+    ) -> Option<Module> {
+        let names = &mut self.names.clone();
+        elaborate::elaborate(&self.units, top, arguments, others, names, sources, problems)
+    }
 }

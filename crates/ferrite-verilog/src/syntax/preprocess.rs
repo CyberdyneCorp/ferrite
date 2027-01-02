@@ -48,10 +48,10 @@ pub(crate) struct Preprocessor<'a> {
 }
 
 impl<'a> Preprocessor<'a> {
-    pub(crate) fn new(names: Interner, include: &'a Include<'a>) -> Self {
+    pub(crate) fn new(names: Interner, sources: SourceMap, include: &'a Include<'a>) -> Self {
         Self {
             names,
-            sources: SourceMap::default(),
+            sources,
             include,
             macros: FxHashMap::default(),
             conditions: Vec::new(),

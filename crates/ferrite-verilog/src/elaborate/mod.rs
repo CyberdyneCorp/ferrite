@@ -12,6 +12,7 @@ mod expression;
 mod finish;
 mod flow;
 mod mask;
+mod other;
 mod process;
 mod routine;
 mod scope;
@@ -23,12 +24,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use ferrite_base::{Diagnostic, Diagnostics, Interner, Span, Symbol};
-use ferrite_ir::{Bits, Module, Register, Value, WireId};
+use ferrite_ir::{Argument, Bits, Module, OtherLanguage, Part, Register, Value, WireId};
 use rustc_hash::FxHashMap;
 
 use crate::syntax::tree::{
     Design, Expr, Gate, Item, ModuleTree, PackageTree, PortDirection, Routine, Sensitivity, Stmt,
 };
+use declare::Override;
 use mask::Mask;
 use process::Layer;
 use types::Type;
@@ -218,12 +220,23 @@ struct Elaborator<'a> {
     z_allowed: bool,
     /// The variable and its first bit for each register of `out`.
     register_places: Vec<(VariableId, u32)>,
+    others: &'a dyn OtherLanguage,
+    /// Instances of modules in another language.
+    parts: Vec<Part>,
 }
 
-/// Elaborates a design. Without `top`, the only module that no other one uses is taken.
+/// The modules that instances name.
+pub(crate) fn used_modules(design: &Design) -> Vec<Symbol> {
+    declare::used_modules(&design.modules)
+}
+
+/// Elaborates a design. Without `top`, the only module that no other one uses is taken. The
+/// `arguments` are for its parameters.
 pub(crate) fn elaborate(
     design: &Design,
     top: Option<&str>,
+    arguments: &[Argument],
+    others: &dyn OtherLanguage,
     names: &mut Interner,
     problems: &mut Diagnostics,
 ) -> Option<Module> {
@@ -242,6 +255,7 @@ pub(crate) fn elaborate(
         }
     }
     let top = declare::find_top(&design.modules, top, names, problems)?;
+    let arguments = other::overrides(top, arguments, names);
     let mut elaborator = Elaborator {
         names,
         problems,
@@ -264,8 +278,10 @@ pub(crate) fn elaborate(
         functions: 0,
         z_allowed: false,
         register_places: Vec::new(),
+        others,
+        parts: Vec::new(),
     };
-    elaborator.run(&design.items, top);
+    elaborator.run(&design.items, top, &arguments);
     (!elaborator.problems.has_errors()).then_some(elaborator.out)
 }
 
@@ -274,11 +290,23 @@ fn error<T>(span: Span, message: impl Into<String>) -> Result<T> {
 }
 
 impl<'a> Elaborator<'a> {
-    fn run(&mut self, items: &'a [Item], top: &'a ModuleTree) {
+    fn run(
+        &mut self,
+        items: &'a [Item],
+        top: &'a ModuleTree,
+        arguments: &'a [(Option<Symbol>, Expr)],
+    ) {
         self.out.name = self.names.name(top.name).to_owned();
         self.unit = self.add_scope(None, String::new());
         self.declare_items(items, self.unit, &mut Vec::new(), 0);
-        let scope = match self.declare_module(top, Vec::new(), String::new(), 0) {
+        let scope = self.unit;
+        let overrides = arguments.iter().map(|(name, value)| Override {
+            name: *name,
+            value,
+            scope,
+            span: top.span,
+        });
+        let scope = match self.declare_module(top, overrides.collect(), String::new(), 0) {
             Ok(scope) => scope,
             Err(problem) => return self.problems.push(problem),
         };

@@ -1081,6 +1081,40 @@ def is_vhdl(design):
     return design.suffix.lower() in (".vhd", ".vhdl")
 
 
+def files_of(design):
+    """A design with the files that a comment in it names."""
+    return [design, *(design.parent / name for name in (note_of(design, "with") or "").split())]
+
+
+def without_parameters(text, module):
+    """A source in Verilog in which the instances of a module have no parameters."""
+    for found in reversed(list(re.finditer(rf"\b{module}\s*(?=#\s*\()", text))):
+        end, depth = text.index("(", found.end()), 1
+        while depth:
+            end += 1
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+        text = text[:found.end()] + text[end + 1:]
+    return text
+
+
+def read_mixed(files, top, folder):
+    """Commands for Yosys that read a design in Verilog and VHDL.
+
+    GHDL elaborates entities before Verilog is read. If the top module is in Verilog, a comment tells the generics that
+    it gives to an entity, as in `// generics of counter: width=7`, and the instance itself loses them.
+    """
+    vhdl = " ".join(str(path) for path in files if is_vhdl(path))
+    texts = [path.read_text(errors="replace") for path in files if not is_vhdl(path)]
+    commands = [f"ghdl --std=08 {vhdl} -e {top}"] if is_vhdl(files[0]) else []
+    for entity, generics in re.findall(r"^// generics of (\w+):(.*)$", texts[0], re.M) if not commands else []:
+        given = " ".join(f"-g{generic}" for generic in generics.split())
+        commands.append(f"ghdl --std=08 {given} {vhdl} -e {entity}")
+        texts = [without_parameters(text, entity) for text in texts]
+    verilog = folder / "mixed.v"
+    verilog.write_text("".join(re.sub(r"\bfull_case\b", FULL_CASE, text) for text in texts))
+    return "; ".join([*commands, f"read_verilog {verilog}"])
+
+
 @functools.cache
 def has_ghdl():
     """Whether Yosys can read VHDL."""
@@ -1260,9 +1294,12 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
              *([declared] if clock_gates else [])], timeout)
     rams = block_rams(netlist), lut_rams(netlist)
     processes, renamed = folder / "source.il", folder / "source.v"
-    vhdl, text = is_vhdl(design), design.read_text(errors="replace")
+    files = files_of(design)
+    vhdl, text = any(map(is_vhdl, files)), "".join(path.read_text(errors="replace") for path in files)
     renamed.write_text(re.sub(r"\bfull_case\b", FULL_CASE, text))
-    if vhdl:
+    if vhdl and not all(map(is_vhdl, files)):
+        source = read_mixed(files, top, folder)
+    elif vhdl:
         source = f"ghdl --std=08 {design} -e {top}"
     elif design.suffix == ".sv":
         source = f"read_slang --single-unit --ignore-assertions -I {includes} --top {top} {design}"
@@ -1396,7 +1433,7 @@ def check(job):
         if liberty and options.clock_gates:
             wanted.append(f"--clock-gates={options.clock_gates}")
         try:
-            run([options.ferrite, "synth", "-q", "-I", includes, design, "--top", top, "-o", netlist, *wanted],
+            run([options.ferrite, "synth", "-q", "-I", includes, *files_of(design), "--top", top, "-o", netlist, *wanted],
                 options.timeout)
             if options.sabotage:
                 sabotage(netlist, clock_gates_of(liberty) if liberty else {})
@@ -1408,6 +1445,9 @@ def check(job):
         except subprocess.TimeoutExpired:
             equal, detail = None, f"no answer after {options.timeout} s"
     return label, equal is (not options.sabotage), detail, time.time() - start
+
+
+DESIGNS = "designs/*.v", "designs_sv/*.sv", "designs_vhdl/*.vhd", "designs_mixed/mixed_top_*"
 
 
 def main():
@@ -1426,12 +1466,11 @@ def main():
     parser.add_argument("--timeout", type=int, default=50)
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     options = parser.parse_args()
-    designs = options.designs or [design for folder, kind in (("designs", "v"), ("designs_sv", "sv"), ("designs_vhdl", "vhd"))
-                                  for design in sorted((ROOT / "tests" / folder).glob(f"*.{kind}"))]
+    designs = options.designs or [design for pattern in DESIGNS for design in sorted((ROOT / "tests").glob(pattern))]
     jobs = [(design.resolve(), target, promised, options) for design in designs
             for target in targets_of(design, options) for promised in (False, True)
             if not promised or PROMISE.search(design.read_text(errors="replace"))]
-    skipped = [] if has_ghdl() else [job for job in jobs if is_vhdl(job[0])]
+    skipped = [] if has_ghdl() else [job for job in jobs if any(map(is_vhdl, files_of(job[0])))]
     for design, target, *_ in skipped:
         print(f"{'SKIPPED':8} {design.name} {getattr(target, 'stem', target)}: Yosys has no GHDL plugin to read it")
     jobs = [job for job in jobs if job not in skipped]

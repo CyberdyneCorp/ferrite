@@ -94,8 +94,8 @@ Files that end in `.vhd` or `.vhdl`, in any case, SHALL be read as VHDL, and all
 
 #### Scenario: Both languages
 - **WHEN** one run gets VHDL and Verilog files
-- **THEN** the program SHALL report an error that says so, and SHALL write no netlist
+- **THEN** they SHALL be one design, whose top module may be in either language
 
 #### Scenario: Macros for VHDL
-- **WHEN** the user gives `-D` with VHDL files
+- **WHEN** the user gives `-D` and all files are VHDL
 - **THEN** the program SHALL report an error
