@@ -89,8 +89,31 @@ impl Adder {
     }
 }
 
+/// A cell without a clock that the logic does not look into. Its outputs are inputs of the logic, which come
+/// directly after one another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passage {
+    /// Everything that the outputs depend on.
+    pub inputs: Vec<Lit>,
+    /// The node of the first output.
+    pub first: u32,
+    /// Number of outputs.
+    pub width: u32,
+    /// Levels from any input to any output.
+    pub levels: u32,
+}
+
+impl Passage {
+    /// The nodes of the outputs.
+    #[must_use]
+    pub fn outputs(&self) -> std::ops::Range<u32> {
+        self.first..self.first + self.width
+    }
+}
+
 /// AND gates with two inputs, and inverters on the edges. Node 0 is the constant 0, and fan-ins
-/// always come before the nodes that use them. The same holds for the inputs of adders and their outputs.
+/// always come before the nodes that use them. The same holds for the inputs of adders and passages, and
+/// their outputs.
 #[derive(Clone, Debug)]
 pub struct Aig {
     /// The fan-ins of each AND. An input has [`Lit::UNKNOWN`] first.
@@ -99,6 +122,8 @@ pub struct Aig {
     inputs: Vec<u32>,
     /// In the order of their nodes.
     adders: Vec<Adder>,
+    /// In the order of their nodes.
+    passages: Vec<Passage>,
     /// Open-addressing table of AND nodes, 0 where empty.
     table: Vec<u32>,
 }
@@ -110,6 +135,7 @@ impl Default for Aig {
             levels: vec![0],
             inputs: Vec::new(),
             adders: Vec::new(),
+            passages: Vec::new(),
             table: vec![0; 1024],
         }
     }
@@ -184,14 +210,42 @@ impl Aig {
         outputs
     }
 
+    /// The passage of which a node is the first output.
+    #[must_use]
+    pub fn passage_at(&self, node: u32) -> Option<&Passage> {
+        self.passage_of(node).filter(|passage| passage.first == node)
+    }
+
+    fn passage_of(&self, node: u32) -> Option<&Passage> {
+        let after = self.passages.partition_point(|passage| passage.first <= node);
+        let passage = self.passages.get(after.checked_sub(1)?)?;
+        passage.outputs().contains(&node).then_some(passage)
+    }
+
+    /// Adds a passage, and returns its first output. The others follow.
+    pub fn add_passage(&mut self, inputs: Vec<Lit>, width: u32, levels: u32) -> Lit {
+        let level = levels + inputs.iter().map(|&lit| self.lit_level(lit)).max().unwrap_or(0);
+        let first = self.fanins.len() as u32;
+        for _ in 0..width {
+            self.add_late_input(level);
+        }
+        self.passages.push(Passage { inputs, first, width, levels });
+        Lit::new(first)
+    }
+
     /// Copies an input from a graph whose nodes before it have their new places in `map`. An adder is
-    /// copied with its sum.
+    /// copied with its sum, and a passage with its first output.
     pub fn copy_input(&mut self, from: &Self, node: u32, map: &[Lit]) -> Lit {
-        match from.adder_of(node) {
-            Some(adder) if adder.sum == node => {
-                let place = |lit: Lit| map[lit.node() as usize].flip(lit.inverted());
-                self.add_adder(adder.inputs.map(place))[0]
+        let place = |lit: Lit| map[lit.node() as usize].flip(lit.inverted());
+        if let Some(passage) = from.passage_of(node) {
+            if node > passage.first {
+                return Lit::new(map[passage.first as usize].node() + node - passage.first);
             }
+            let inputs = passage.inputs.iter().map(|&lit| place(lit)).collect();
+            return self.add_passage(inputs, passage.width, passage.levels);
+        }
+        match from.adder_of(node) {
+            Some(adder) if adder.sum == node => self.add_adder(adder.inputs.map(place))[0],
             Some(adder) => Lit::new(map[adder.sum as usize].node() + 1),
             None => self.add_late_input(from.level(node)),
         }

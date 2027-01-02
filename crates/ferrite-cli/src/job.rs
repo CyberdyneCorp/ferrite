@@ -53,6 +53,8 @@ pub(crate) struct Job {
 pub(crate) enum Fpga {
     /// Lattice iCE40.
     Ice40,
+    /// Lattice iCE40 UltraPlus, with multipliers.
+    Ice40up,
 }
 
 /// What to map to.
@@ -129,6 +131,7 @@ impl Job {
         let target = match (target, &self.liberty) {
             (Target::Luts(size), _) => ferrite_synth::Target::Luts(size),
             (Target::Fpga(Fpga::Ice40), _) => ferrite_synth::Target::Ice40,
+            (Target::Fpga(Fpga::Ice40up), _) => ferrite_synth::Target::Ice40Up,
             (Target::Cells, None) => return Err("there is no Liberty file".into()),
             (Target::Cells, Some(path)) => {
                 library = self.read_library(path)?;

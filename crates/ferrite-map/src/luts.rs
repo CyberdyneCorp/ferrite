@@ -1,6 +1,6 @@
 //! Covers logic with LUTs: as shallow as possible, and then as small as possible at that depth.
 
-use ferrite_aig::{Adder, Aig, Block, Lit, Network};
+use ferrite_aig::{Adder, Aig, Block, Lit, Network, Passage};
 use ferrite_ir::Direction;
 
 use crate::ice40;
@@ -73,6 +73,11 @@ fn block_arrivals(network: &Network) -> Vec<u32> {
     arrival
 }
 
+/// A LUT takes as long as two levels of logic.
+fn passage_delay(passage: &Passage) -> u32 {
+    passage.levels * LUT_DELAY / 2
+}
+
 struct Mapper<'a> {
     network: &'a Network,
     aig: &'a Aig,
@@ -117,13 +122,29 @@ impl<'a> Mapper<'a> {
         cut.leaves().iter().map(|&leaf| self.arrival[leaf as usize]).max().unwrap_or(0) + LUT_DELAY
     }
 
-    /// Updates when the outputs of an adder are ready. Nodes that are no such outputs stay as they are.
-    fn pass_adder(&mut self, node: u32) {
+    /// Updates when the outputs of an adder or a passage are ready, at the first of them. Other nodes stay as
+    /// they are.
+    fn pass_cell(&mut self, node: u32) {
+        if let Some(passage) = self.aig.passage_at(node) {
+            let ready = passage.inputs.iter().map(|lit| self.arrival[lit.node() as usize]).max();
+            let ready = ready.unwrap_or(0) + passage_delay(passage);
+            self.arrival[passage.first as usize..][..passage.width as usize].fill(ready);
+        }
         if let Some(adder) = self.aig.adder_of(node).filter(|adder| adder.sum == node) {
             let [a, b, carry] = adder.inputs.map(|lit| self.arrival[lit.node() as usize]);
             let entry = a.max(b) + LUT_DELAY;
             self.arrival[adder.sum as usize] = entry.max(carry + LUT_DELAY);
             self.arrival[adder.carry() as usize] = entry.max(carry + CARRY_DELAY);
+        }
+    }
+
+    /// Gives the inputs of a passage the time that its outputs leave. They count as uses already.
+    fn require_passage(&mut self, passage: &Passage) {
+        let outputs = passage.outputs().map(|node| self.required[node as usize]);
+        let limit = outputs.min().unwrap_or(0).saturating_sub(passage_delay(passage));
+        for input in &passage.inputs {
+            let required = &mut self.required[input.node() as usize];
+            *required = limit.min(*required);
         }
     }
 
@@ -143,7 +164,7 @@ impl<'a> Mapper<'a> {
     fn choose_by_flow(&mut self, fastest: bool) {
         for node in 1..self.aig.len() as u32 {
             if self.aig.fanins(node).is_none() {
-                self.pass_adder(node);
+                self.pass_cell(node);
                 continue;
             }
             let at = node as usize;
@@ -183,6 +204,9 @@ impl<'a> Mapper<'a> {
                 if let Some(adder) = self.aig.adder_of(node).filter(|adder| adder.sum == node) {
                     self.require_inputs(adder);
                 }
+                if let Some(passage) = self.aig.passage_at(node) {
+                    self.require_passage(passage);
+                }
             } else if self.uses[at] > 0 {
                 let before = self.required[at].saturating_sub(LUT_DELAY);
                 for &leaf in self.cut(node).leaves() {
@@ -201,7 +225,7 @@ impl<'a> Mapper<'a> {
         let mut stack = Vec::new();
         for node in 1..self.aig.len() as u32 {
             if self.aig.fanins(node).is_none() {
-                self.pass_adder(node);
+                self.pass_cell(node);
                 continue;
             }
             let at = node as usize;

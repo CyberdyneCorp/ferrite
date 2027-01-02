@@ -182,3 +182,74 @@ fn clocks_are_compared_behind_names() {
     let netlist = build(source);
     assert!(netlist.names.iter().any(|(name, _)| name == "p.q[0]$forward"), "{:?}", netlist.names);
 }
+
+/// Cells of each kind for the UltraPlus.
+fn cells_with_multipliers(source: &str) -> std::collections::BTreeMap<String, usize> {
+    let files = vec![("test.v".to_owned(), source.to_owned())];
+    let compiled = compile(files, &Options { top: None, defines: &[], include: &|_| None });
+    let module = compiled.module.expect("the source has no errors");
+    let result = synthesize(module, Settings::new(Target::Ice40Up), &mut |_| {});
+    count_cells(&result.expect("the design is valid").netlist)
+}
+
+#[test]
+fn products_use_multipliers() {
+    let count = |ports: &str, product: &str| {
+        let source =
+            format!("module top(input {ports}, output [63:0] y); assign y = {product}; endmodule");
+        let cells = cells_with_multipliers(&source);
+        let of = |kind: &str| cells.get(kind).copied().unwrap_or(0);
+        (of("SB_MAC16"), of("SB_LUT4"))
+    };
+    assert_eq!(count("[15:0] a, b", "a * b"), (1, 0));
+    assert_eq!(count("signed [15:0] a, b", "a * b"), (1, 0));
+    assert_eq!(count("[31:0] a, b", "a * b").0, 4);
+    // A product of few bits is no work for a multiplier.
+    assert_eq!(count("[3:0] a, b", "a * b").0, 0);
+    // Only three parts reach the low half of the result.
+    assert_eq!(count("[31:0] a, b", "{32'd0, a * b}").0, 3);
+}
+
+/// The FPGA has eight. Products that would need more of them stay in LUTs.
+#[test]
+fn multipliers_are_limited() {
+    let source = "module top(input [159:0] a, b, output [319:0] y); genvar i;
+                  generate for (i = 0; i < 10; i = i + 1) begin : g
+                      assign y[32 * i +: 32] = a[16 * i +: 16] * b[16 * i +: 16];
+                  end endgenerate endmodule";
+    assert_eq!(cells_with_multipliers(source)["SB_MAC16"], 8);
+}
+
+/// An array that is only read for a product is still in use.
+#[test]
+fn products_read_memories() {
+    let source = "module top(input c, we, input [5:0] a, input [15:0] d, output [31:0] y);
+                  reg [15:0] m [0:63]; always @(posedge c) if (we) m[a] <= d;
+                  assign y = m[a] * d; endmodule";
+    let cells = cells_with_multipliers(source);
+    assert_eq!((cells["SB_MAC16"], cells["SB_DFFE"]), (1, 1024));
+}
+
+/// Logic can run through a multiplier, so a loop through one is an error as well.
+#[test]
+fn loops_through_multipliers_are_errors() {
+    let source =
+        "module top(input [7:0] a, output [15:0] y); assign y = a * (y[7:0] ^ a); endmodule";
+    let files = vec![("test.v".to_owned(), source.to_owned())];
+    let compiled = compile(files, &Options { top: None, defines: &[], include: &|_| None });
+    let module = compiled.module.expect("the source has no errors");
+    let error = synthesize(module, Settings::new(Target::Ice40Up), &mut |_| {}).unwrap_err();
+    assert!(error.to_string().contains("combinational loop"), "{error}");
+}
+
+/// The other iCE40 FPGAs have no multipliers.
+#[test]
+fn products_without_multipliers() {
+    let source = "module top(input [15:0] a, b, output [31:0] y); assign y = a * b; endmodule";
+    let files = vec![("test.v".to_owned(), source.to_owned())];
+    let compiled = compile(files, &Options { top: None, defines: &[], include: &|_| None });
+    let module = compiled.module.expect("the source has no errors");
+    let result = synthesize(module, Settings::new(Target::Ice40), &mut |_| {});
+    let cells = count_cells(&result.expect("the design is valid").netlist);
+    assert!(!cells.contains_key("SB_MAC16"));
+}

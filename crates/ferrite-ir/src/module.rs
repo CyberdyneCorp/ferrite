@@ -120,7 +120,7 @@ impl Register {
     }
 }
 
-/// A cell of the target, which the logic does not look into. Its outputs change only with a clock.
+/// A cell of the target, which the logic does not look into.
 #[derive(Clone, Debug)]
 pub struct Block {
     /// Type of the cell.
@@ -137,6 +137,8 @@ pub struct Block {
     pub outputs: Vec<(&'static str, u32)>,
     /// Names for bits of the outputs, each with the number of the output and the bit.
     pub names: Vec<(u32, u32, String)>,
+    /// Levels of logic that it takes as long as, if its outputs follow its inputs without a clock.
+    pub levels: Option<u32>,
 }
 
 /// A design without hierarchy.

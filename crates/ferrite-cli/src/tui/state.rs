@@ -71,7 +71,7 @@ impl State {
     pub(super) fn new(job: Job, output: Option<PathBuf>) -> Self {
         let cells = job.liberty.is_some().then_some(Target::Cells);
         let targets = cells.into_iter().chain([4, 6, 5, 3].map(Target::Luts));
-        let targets = targets.chain([Target::Fpga(Fpga::Ice40)]).collect();
+        let targets = targets.chain([Fpga::Ice40, Fpga::Ice40up].map(Target::Fpga)).collect();
         Self {
             job,
             output,

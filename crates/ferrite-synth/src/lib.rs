@@ -32,6 +32,7 @@ use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{
     MapError, adapt_flops, adapt_to_ice40, map_cells, map_ice40, map_luts, use_block_ram,
+    use_multipliers,
 };
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
@@ -49,9 +50,20 @@ pub enum Target<'a> {
     Luts(usize),
     /// The cells of iCE40 FPGAs.
     Ice40,
+    /// The cells of iCE40 UltraPlus FPGAs, with up to 8 multipliers.
+    Ice40Up,
     /// The cells of a library.
     Cells(&'a Library),
 }
+
+impl Target<'_> {
+    fn is_ice40(self) -> bool {
+        matches!(self, Self::Ice40 | Self::Ice40Up)
+    }
+}
+
+/// Multipliers of the iCE40 UP5K.
+const MULTIPLIERS: usize = 8;
 
 /// Batches of patterns that find candidates for merging, if nothing else is asked for.
 pub const DEFAULT_BATCHES: u32 = 8;
@@ -188,14 +200,17 @@ pub fn synthesize(
         return Err(SynthError::LutSize(size));
     }
     infer_controls(&mut module);
-    if matches!(target, Target::Ice40) {
+    if target.is_ice40() {
         use_block_ram(&mut module);
+    }
+    if matches!(target, Target::Ice40Up) {
+        use_multipliers(&mut module, MULTIPLIERS);
     }
     let mut network = lower(&module, style_for(target)).map_err(SynthError::Lower)?;
     drop(module);
     match target {
         Target::Luts(_) => {}
-        Target::Ice40 => network = adapt_to_ice40(&network),
+        Target::Ice40 | Target::Ice40Up => network = adapt_to_ice40(&network),
         Target::Cells(library) => adapt_flops(&mut network, library),
     }
     done(Stage::Lower);
@@ -208,7 +223,7 @@ pub fn synthesize(
     done(Stage::Optimize);
     let (netlist, lost_initial_values) = match target {
         Target::Luts(size) => (map_luts(&network, size, MAX_CUTS), 0),
-        Target::Ice40 => (map_ice40(&network, MAX_CUTS), 0),
+        Target::Ice40 | Target::Ice40Up => (map_ice40(&network, MAX_CUTS), 0),
         Target::Cells(library) => {
             let lost = network.flops.iter().filter(|flop| flop.initial.is_some()).count();
             (map_cells(&network, library, MAX_CUTS).map_err(SynthError::Map)?, lost)
@@ -229,14 +244,14 @@ pub fn synthesize(
 fn style_for(target: Target<'_>) -> Style {
     let (reads, compare_group) = match target {
         Target::Cells(_) => (Reads::Decoded { index_bits: 5 }, 2),
-        Target::Luts(4) | Target::Ice40 => (Reads::Decoded { index_bits: 4 }, 2),
+        Target::Luts(4) | Target::Ice40 | Target::Ice40Up => (Reads::Decoded { index_bits: 4 }, 2),
         Target::Luts(5) => (Reads::Decoded { index_bits: 3 }, 2),
         // One LUT with 6 inputs chooses from four bits, or compares three pairs of bits.
         Target::Luts(6) => (Reads::Tree, 3),
         Target::Luts(_) => (Reads::Tree, 2),
     };
     // With two bits, both forms take the same number of cells.
-    let shortest_chain = matches!(target, Target::Ice40).then_some(3);
+    let shortest_chain = target.is_ice40().then_some(3);
     Style { reads, compare_group, shortest_chain }
 }
 

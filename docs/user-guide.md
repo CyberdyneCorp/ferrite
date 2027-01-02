@@ -19,7 +19,7 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | Option | Meaning |
 | --- | --- |
 | `--top NAME` | Top module. Needed when several modules are not used by others |
-| `--lut K`, `--fpga ice40` or `--liberty FILE` | What to map to. One of them is required |
+| `--lut K`, `--fpga NAME` or `--liberty FILE` | What to map to. One of them is required. FPGAs are `ice40` and `ice40up` |
 | `--dont-use PATTERN` | Leaves out cells by name. `*` stands for any text. May be repeated |
 | `-o FILE` | Netlist. The ending `.json` or `.v` decides the format; LUTs and FPGAs need `.json` |
 | `--stats FILE` | Cell counts, area, depth and the time of each step, as JSON |
@@ -42,7 +42,8 @@ are used through Vulkan, Metal or Direct3D 12. `cargo build --release -p ferrite
 
 ## iCE40 FPGAs
 
-`--fpga ice40` uses LUTs, carry chains, flip-flops and block RAM. There are no DSPs yet.
+`--fpga ice40` uses LUTs, carry chains, flip-flops and block RAM. `--fpga ice40up` is for the iCE40 UltraPlus, and
+also uses its [multipliers](#multipliers).
 
 An array uses block RAM if it has at least 256 bits and at most 2048 words, if all writes at one moment go to the
 same element, and if each read goes into a register or has an address that comes from one:
@@ -72,6 +73,15 @@ one for each read, but hold back no write.
 All flip-flops of these FPGAs are 0 at power-on. A register that starts with 1 stores its inverse, and
 `$inverse` is added to its name in the netlist.
 
+### Multipliers
+
+With `--fpga ice40up`, products use up to 8 `SB_MAC16` cells, as many as the UP5K has. Each multiplies 16 by 16
+bits, signed or not, and wider products are split. Small products stay in LUTs, and so do those that are left
+when the cells run out; the ones that save the most logic go first.
+
+The registers and the adder inside these cells are not used yet, so a multiply-accumulate unit has its sum in LUTs.
+A product also counts as one piece: if an operand depends on bits of the same product, Ferrite reports a loop.
+
 ## Terminal interface
 
 ```sh
@@ -85,7 +95,7 @@ what the edit changed. It takes the options of `ferrite synth` except `--lut`, `
 | Key | Meaning |
 | --- | --- |
 | `r` | Reads the sources again and synthesizes |
-| `t` | Next target: the library if there is one, then LUTs with 4, 6, 5 and 3 inputs, and iCE40 |
+| `t` | Next target: the library if there is one, then LUTs with 4, 6, 5 and 3 inputs, iCE40 and iCE40 UltraPlus |
 | `e` | Turns the search for equal logic on or off |
 | `w` | Writes the netlist of the last run to the file given with `-o` |
 | `↑` `↓` | Selects the run whose cells are shown |

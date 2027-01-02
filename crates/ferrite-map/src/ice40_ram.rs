@@ -261,6 +261,7 @@ impl Builder<'_> {
                 inputs,
                 outputs: vec![("RDATA", ROW_BITS)],
                 names: self.output_names(shape, read, lo, width, delayed),
+                levels: None,
             });
         }
         self.module.graph.concat(&parts)

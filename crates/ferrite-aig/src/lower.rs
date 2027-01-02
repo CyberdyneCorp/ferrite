@@ -559,7 +559,11 @@ impl<'a> Resolver<'a> {
             match draft.sources[self.input_index[node as usize] as usize] {
                 Source::Port { port, bit } => self.out.ports[port as usize].bits[bit as usize],
                 Source::Register { register, bit } => self.add_flop(register, bit),
-                Source::Block { block, output, bit } => self.block_output(block, output, bit),
+                Source::Block { block, output, bit } => match self.block_output(block, output, bit)
+                {
+                    Ok(lit) => lit,
+                    Err(missing) => return vec![missing],
+                },
                 Source::Wire { wire, bit } => {
                     let driver = draft.wires[wire as usize][bit as usize];
                     match self.known(driver) {
@@ -573,28 +577,51 @@ impl<'a> Resolver<'a> {
         Vec::new()
     }
 
-    /// A bit that a block gives. The first one brings the block into the design.
-    fn block_output(&mut self, block: u32, output: u32, bit: u32) -> Lit {
-        let place = self.blocks.iter().position(|&known| known == block).unwrap_or_else(|| {
-            let source = &self.draft.module.blocks[block as usize];
-            let aig = &mut self.out.aig;
-            let outputs = source.outputs.iter().map(|&(name, width)| {
-                (name, (0..width).map(|_| aig.add_late_input(BLOCK_LEVEL)).collect())
-            });
-            let outputs = outputs.collect();
-            self.out.blocks.push(Block {
-                kind: source.kind,
-                name: source.name.clone(),
-                parameters: source.parameters.clone(),
-                attributes: source.attributes.clone(),
-                inputs: Vec::new(),
-                outputs,
-                names: source.names.clone(),
-            });
-            self.blocks.push(block);
-            self.blocks.len() - 1
+    /// A bit that a block gives, or a node that the block still needs. The first bit brings the block into the
+    /// design.
+    fn block_output(&mut self, block: u32, output: u32, bit: u32) -> Result<Lit, u32> {
+        let place = match self.blocks.iter().position(|&known| known == block) {
+            Some(place) => place,
+            None => self.add_block(block)?,
+        };
+        Ok(self.out.blocks[place].outputs[output as usize].1[bit as usize])
+    }
+
+    /// Adds a block and returns its number, or a node that it still needs.
+    fn add_block(&mut self, block: u32) -> Result<usize, u32> {
+        let source = &self.draft.module.blocks[block as usize];
+        let count = source.outputs.iter().map(|output| output.1).sum();
+        let mut first = if let Some(levels) = source.levels {
+            let mut inputs = Vec::new();
+            for &(_, value) in &source.inputs {
+                for lit in self.draft.word(value) {
+                    inputs.push(self.known(lit).ok_or(lit.node())?);
+                }
+            }
+            for input in inputs.iter_mut().filter(|input| **input == Lit::UNKNOWN) {
+                *input = Lit::FALSE;
+            }
+            self.out.aig.add_passage(inputs, count, levels).node()
+        } else {
+            let outputs = (0..count).map(|_| self.out.aig.add_late_input(BLOCK_LEVEL));
+            outputs.map(Lit::node).min().unwrap_or(0)
+        };
+        let outputs = source.outputs.iter().map(|&(name, width)| {
+            first += width;
+            (name, (first - width..first).map(Lit::new).collect())
         });
-        self.out.blocks[place].outputs[output as usize].1[bit as usize]
+        let outputs = outputs.collect();
+        self.out.blocks.push(Block {
+            kind: source.kind,
+            name: source.name.clone(),
+            parameters: source.parameters.clone(),
+            attributes: source.attributes.clone(),
+            inputs: Vec::new(),
+            outputs,
+            names: source.names.clone(),
+        });
+        self.blocks.push(block);
+        Ok(self.blocks.len() - 1)
     }
 
     fn finish_block(&mut self, index: usize) -> Result<(), LowerError> {

@@ -6,6 +6,7 @@
 mod cells;
 mod flops;
 mod ice40;
+mod ice40_dsp;
 mod ice40_ram;
 mod luts;
 mod matching;
@@ -14,6 +15,7 @@ mod netlist;
 pub use cells::{MapError, map_cells};
 pub use flops::adapt_flops;
 pub use ice40::adapt_to_ice40;
+pub use ice40_dsp::use_multipliers;
 pub use ice40_ram::use_block_ram;
 pub use luts::{map_ice40, map_luts};
 pub use netlist::{Cell, CellKind, Control, Net, Netlist, NetlistPort, Primitive};
