@@ -18,6 +18,8 @@ pub(crate) struct Match {
     /// One bit for each leaf that the gate needs inverted.
     pub(crate) inverted: u8,
     pub(crate) area: f32,
+    /// For each leaf how long the output takes to follow, see [`Delays`].
+    pub(crate) delays: [u16; MAX_INPUTS],
 }
 
 /// All ways to connect the gates of a library, by the function that results.
@@ -27,13 +29,19 @@ pub(crate) struct Matcher {
     index: FxHashMap<(u64, u8), (u32, u32)>,
     /// The smallest inverter, and the smallest buffer.
     pub(crate) inverter: Option<u32>,
+    pub(crate) inverter_delay: u32,
 }
 
 impl Matcher {
     pub(crate) fn new(library: &Library) -> Self {
+        let inverters = library.gates.iter().enumerate();
+        let inverter = inverters
+            .filter(|(_, gate)| gate.inputs.len() == 1 && gate.table & 0b11 == 0b01)
+            .min_by(|(_, a), (_, b)| a.area.total_cmp(&b.area));
+        let delays = Delays::new(library, inverter.map(|(_, gate)| gate));
         let mut best: FxHashMap<(u64, u8, u8), Match> = FxHashMap::default();
         for (number, gate) in smallest_gates(library) {
-            add_variants(&mut best, number, gate);
+            add_variants(&mut best, number, gate, delays.of(gate));
         }
         let mut all: Vec<_> = best.into_iter().collect();
         all.sort_unstable_by_key(|(key, _)| *key);
@@ -44,14 +52,12 @@ impl Matcher {
             index.entry((table, leaves)).or_insert((at, at)).1 = at + 1;
             matches.push(found);
         }
-        let inverter = library
-            .gates
-            .iter()
-            .enumerate()
-            .filter(|(_, gate)| gate.inputs.len() == 1 && gate.table & 0b11 == 0b01)
-            .min_by(|(_, a), (_, b)| a.area.total_cmp(&b.area))
-            .map(|(number, _)| number as u32);
-        Self { matches, index, inverter }
+        Self {
+            matches,
+            index,
+            inverter: inverter.map(|(number, _)| number as u32),
+            inverter_delay: inverter.map_or(1, |(_, gate)| delays.of(gate)[0].into()),
+        }
     }
 
     /// The matches of a function that depends on each of its leaves.
@@ -62,6 +68,58 @@ impl Matcher {
 
     pub(crate) fn get(&self, number: u32) -> &Match {
         &self.matches[number as usize]
+    }
+}
+
+/// How long gates take, in picoseconds. Each step takes 1 if the library does not say it for all gates.
+///
+/// The load is the same everywhere, as strengths and buffers that suit the real one are chosen later.
+struct Delays<'a> {
+    library: &'a Library,
+    /// Slope of the inputs and the load of the output. `None` without data.
+    conditions: Option<(f32, f32)>,
+}
+
+/// Small inverters that each gate drives. With twice as many, designs take 7 % longer, as gates then seem slower than
+/// they are after the choice of their strengths.
+const LOAD: f32 = 2.5;
+
+impl<'a> Delays<'a> {
+    fn new(library: &'a Library, inverter: Option<&Gate>) -> Self {
+        let known = library.gates.iter().all(|gate| library.timing.contains_key(&gate.name));
+        let timing = inverter.filter(|_| known).and_then(|gate| library.timing.get(&gate.name));
+        let conditions = timing.map(|timing| {
+            let input = timing.inputs[0].load;
+            let load = input[0].max(input[1]) * LOAD;
+            // The slope in a long chain of inverters with this load.
+            let slope = (0..4).fold(0.0, |slope, _| {
+                let slopes = timing
+                    .arcs
+                    .iter()
+                    .flat_map(|arc| [0, 1].map(|edge| arc.at(edge, slope, load).1));
+                slopes.fold(0.0, f32::max)
+            });
+            (slope, load)
+        });
+        Self { library, conditions }
+    }
+
+    /// The delay from each input.
+    fn of(&self, gate: &Gate) -> [u16; MAX_INPUTS] {
+        let mut delays = [1; MAX_INPUTS];
+        let timing = self.library.timing.get(&gate.name);
+        let Some((timing, (slope, load))) = timing.zip(self.conditions) else { return delays };
+        for (delay, name) in delays.iter_mut().zip(&gate.inputs) {
+            let arcs = timing.arcs.iter().filter(|arc| timing.inputs[arc.input].name == *name);
+            let worst = arcs.map(|arc| {
+                let [fall, rise] = [0, 1].map(|edge| arc.at(edge, slope, load).0);
+                // On a path, slow and fast edges take turns in part.
+                0.75 * fall.max(rise) + 0.25 * fall.min(rise)
+            });
+            // Every step takes some time, so that more steps are never as good.
+            *delay = (worst.fold(0.0, f32::max) * 1e3).max(1.0) as u16;
+        }
+        delays
     }
 }
 
@@ -80,12 +138,18 @@ fn smallest_gates(library: &Library) -> Vec<(u32, &Gate)> {
     list
 }
 
-fn add_variants(best: &mut FxHashMap<(u64, u8, u8), Match>, number: u32, gate: &Gate) {
+fn add_variants(
+    best: &mut FxHashMap<(u64, u8, u8), Match>,
+    number: u32,
+    gate: &Gate,
+    by_pin: [u16; MAX_INPUTS],
+) {
     let count = gate.inputs.len();
     for_permutations(gate.table, count, &mut |table, pins| {
+        let delays = pins.map(|pin| by_pin[usize::from(pin)]);
         for inverted in 0..1u8 << count {
             let table = (0..count).filter(|at| inverted >> at & 1 == 1).fold(table, flip_input);
-            let found = Match { gate: number, pins, inverted, area: gate.area as f32 };
+            let found = Match { gate: number, pins, inverted, area: gate.area as f32, delays };
             let entry = best.entry((table, count as u8, inverted)).or_insert(found);
             if found.area < entry.area {
                 *entry = found;

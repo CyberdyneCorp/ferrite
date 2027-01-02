@@ -1,4 +1,4 @@
-//! Covers logic with the gates of a library, for small area at a depth close to the least.
+//! Covers logic with the gates of a library, for small area on paths close to the shortest.
 //!
 //! Each node can be built in two phases, itself and its inverse. A match of a cut with a gate asks
 //! for some leaves inverted, and an inverter turns one phase into the other.
@@ -20,8 +20,8 @@ use ferrite_cut::{Cut, CutSet};
 const FLOW_ROUNDS: usize = 3;
 const EXACT_ROUNDS: usize = 3;
 
-/// How much deeper than necessary a result may be to save area, in percent. The last levels cost the
-/// most: without tolerance, multipliers take 5 % more area for 2 levels less.
+/// How much slower than necessary a result may be to save area, in percent. The last steps cost the
+/// most: without tolerance, multipliers take 5 % more area for a path that is 3 % shorter.
 const DEPTH_TOLERANCE: u32 = 10;
 
 /// Why a design cannot be built with a library.
@@ -132,8 +132,9 @@ struct Mapper<'a> {
     /// The values below are for each phase of each node, see [`phase`].
     choice: Vec<Choice>,
     flow: Vec<f32>,
+    /// When each phase is ready, as [`Match::delays`] count.
     arrival: Vec<u32>,
-    /// When each phase must be ready, in gates from the inputs.
+    /// When each phase must be ready.
     required: Vec<u32>,
     uses: Vec<u32>,
     expected: Vec<f32>,
@@ -186,7 +187,7 @@ impl<'a> Mapper<'a> {
         }
         for at in 0..count {
             if mapper.choice[at] == Choice::Inverter {
-                (mapper.flow[at], mapper.arrival[at]) = (inverter_area, 1);
+                (mapper.flow[at], mapper.arrival[at]) = (inverter_area, matcher.inverter_delay);
             }
         }
         mapper
@@ -223,7 +224,8 @@ impl<'a> Mapper<'a> {
     }
 
     fn arrival_of(&self, cut: &Cut, found: &Match) -> u32 {
-        leaves(cut, found).map(|leaf| self.arrival[leaf]).max().unwrap_or(0) + 1
+        let leaves = leaves(cut, found).zip(found.delays);
+        leaves.map(|(leaf, delay)| self.arrival[leaf] + u32::from(delay)).max().unwrap_or(0)
     }
 
     fn choose_by_flow(&mut self, fastest: bool) -> Result<(), MapError> {
@@ -258,7 +260,10 @@ impl<'a> Mapper<'a> {
             }
             for side in [0, 1] {
                 let (flow, arrival, _) = best[1 - side];
-                let inverted = (flow + self.inverter_area, arrival.saturating_add(1));
+                let inverted = (
+                    flow + self.inverter_area,
+                    arrival.saturating_add(self.matcher.inverter_delay),
+                );
                 if better(first + side, inverted, (best[side].0, best[side].1)) {
                     best[side] = (inverted.0, inverted.1, Choice::Inverter);
                 }
@@ -287,7 +292,7 @@ impl<'a> Mapper<'a> {
         }
     }
 
-    /// Finds when each phase must be ready, so that the cover is at most `depth` gates deep.
+    /// Finds when each phase must be ready, so that the cover takes at most `depth`.
     fn update_required(&mut self, depth: u32) {
         self.required.fill(u32::MAX);
         for lit in self.sinks() {
@@ -299,31 +304,33 @@ impl<'a> Mapper<'a> {
                     continue;
                 }
                 let choice = self.choice[at];
-                let gates = u32::from(!matches!(choice, Choice::Copy(_)));
-                let before = self.required[at].saturating_sub(gates);
+                let ready = self.required[at];
                 let mut required = std::mem::take(&mut self.required);
-                self.for_inputs(at, choice, |input| required[input] = required[input].min(before));
+                self.for_inputs(at, choice, |input, delay| {
+                    required[input] = required[input].min(ready.saturating_sub(delay));
+                });
                 self.required = required;
             }
         }
     }
 
-    /// Calls `f` with what the choice for a phase reads. Returns its area.
-    fn for_inputs(&self, at: usize, choice: Choice, mut f: impl FnMut(usize)) -> f32 {
+    /// Calls `f` with what the choice for a phase reads, and the delay from there. Returns its area.
+    fn for_inputs(&self, at: usize, choice: Choice, mut f: impl FnMut(usize, u32)) -> f32 {
         match choice {
             Choice::Given => 0.0,
             Choice::Copy(source) => {
-                f(source as usize);
+                f(source as usize, 0);
                 0.0
             }
             Choice::Inverter => {
-                f(at ^ 1);
+                f(at ^ 1, self.matcher.inverter_delay);
                 self.inverter_area
             }
             Choice::Gate { cut, found } => {
                 let cut = &self.cuts.of((at / 2) as u32)[cut as usize];
                 let found = self.matcher.get(found);
-                leaves(cut, found).for_each(f);
+                let leaves = leaves(cut, found).zip(found.delays);
+                leaves.for_each(|(leaf, delay)| f(leaf, delay.into()));
                 found.area
             }
         }
@@ -336,7 +343,7 @@ impl<'a> Mapper<'a> {
         while let Some(at) = stack.pop() {
             self.uses[at] += 1;
             if self.uses[at] == 1 {
-                area += self.for_inputs(at, self.choice[at], |input| stack.push(input));
+                area += self.for_inputs(at, self.choice[at], |input, _| stack.push(input));
             }
         }
         area
@@ -347,7 +354,7 @@ impl<'a> Mapper<'a> {
         while let Some(at) = stack.pop() {
             self.uses[at] -= 1;
             if self.uses[at] == 0 {
-                self.for_inputs(at, self.choice[at], |input| stack.push(input));
+                self.for_inputs(at, self.choice[at], |input, _| stack.push(input));
             }
         }
     }
@@ -356,7 +363,7 @@ impl<'a> Mapper<'a> {
     fn cost(&mut self, at: usize, choice: Choice, stack: &mut Vec<usize>) -> f32 {
         let mut inputs = [0; MAX_INPUTS];
         let mut count = 0;
-        let mut area = self.for_inputs(at, choice, |input| {
+        let mut area = self.for_inputs(at, choice, |input, _| {
             inputs[count] = input;
             count += 1;
         });
@@ -392,7 +399,7 @@ impl<'a> Mapper<'a> {
 
     fn update_arrival(&mut self, node: u32) {
         for at in self.inverter_last(node) {
-            self.arrival[at] = self.arrival_by(at, self.choice[at]);
+            self.arrival[at] = self.arrival_by(at, self.choice[at]).0;
         }
     }
 
@@ -407,8 +414,9 @@ impl<'a> Mapper<'a> {
         }
         let mut best = (f32::INFINITY, u32::MAX, self.choice[at]);
         for &choice in options.iter() {
-            let arrival = self.arrival_by(at, choice);
-            if arrival > self.required[at] {
+            let (arrival, own_area) = self.arrival_by(at, choice);
+            // Counting all of the area takes long, and the gate alone may already have too much.
+            if arrival > self.required[at] || own_area > best.0 {
                 continue;
             }
             let area = self.cost(at, choice, stack);
@@ -418,18 +426,20 @@ impl<'a> Mapper<'a> {
         }
         (self.choice[at], self.arrival[at]) = (best.2, best.1);
         if best.2 == Choice::Inverter {
-            let before = self.required[at].saturating_sub(1);
+            let before = self.required[at].saturating_sub(self.matcher.inverter_delay);
             self.required[at ^ 1] = self.required[at ^ 1].min(before);
         }
         self.occupy(at, stack);
         self.uses[at] = uses;
     }
 
-    /// When a phase is ready with a choice.
-    fn arrival_by(&self, at: usize, choice: Choice) -> u32 {
+    /// When a phase is ready with a choice, and the area of the gate.
+    fn arrival_by(&self, at: usize, choice: Choice) -> (u32, f32) {
         let mut latest = 0;
-        self.for_inputs(at, choice, |input| latest = latest.max(self.arrival[input]));
-        latest + u32::from(!matches!(choice, Choice::Given | Choice::Copy(_)))
+        let area = self.for_inputs(at, choice, |input, delay| {
+            latest = latest.max(self.arrival[input] + delay)
+        });
+        (latest, area)
     }
 }
 
@@ -579,7 +589,7 @@ impl<'a> Writer<'a> {
             }
             for at in sides {
                 let mut latest = None;
-                self.mapper.for_inputs(at, self.mapper.choice[at], |input| {
+                self.mapper.for_inputs(at, self.mapper.choice[at], |input, _| {
                     latest = latest.max(Some(arrival[input]));
                 });
                 let own = u32::from(!matches!(self.mapper.choice[at], Choice::Copy(_)));

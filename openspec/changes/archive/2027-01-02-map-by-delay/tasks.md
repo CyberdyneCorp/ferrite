@@ -1,0 +1,3 @@
+- [x] 1.1 Delays for each input of a gate
+- [x] 1.2 Arrival and required times in the mapper
+- [x] 1.3 Proofs, OpenSTA, layouts, tests and documentation
