@@ -1,4 +1,4 @@
-//! Logic synthesis from Verilog to netlists.
+//! Logic synthesis from Verilog or VHDL to netlists.
 //!
 //! The crate works on texts in memory. It uses neither files nor clocks nor threads, so it also runs
 //! as WebAssembly. Progress and time are the business of the caller, see [`synthesize`].
@@ -17,6 +17,8 @@
 //! # Ok::<(), ferrite_synth::SynthError>(())
 //! ```
 
+mod language;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -27,7 +29,8 @@ pub use ferrite_liberty::{LibertyError, Library};
 pub use ferrite_map::{Cell, CellKind, MapError, Net, Netlist, Primitive};
 pub use ferrite_sim::{CpuSimulator, LevelGraph, MAX_BATCHES, Signature, Simulator};
 pub use ferrite_timing::{Conditions, Improvement, Report as TimingReport, Step as TimingStep};
-pub use ferrite_verilog::{Compiled, Options, compile};
+pub use ferrite_verilog::{Compiled, Options};
+pub use language::compile;
 
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;

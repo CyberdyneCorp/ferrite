@@ -13,6 +13,7 @@ repository = "https://github.com/CyberdyneCorp/ferrite"
 ferrite-base = { version = "0.1.0", path = "crates/ferrite-base" }
 ferrite-ir = { version = "0.1.0", path = "crates/ferrite-ir" }
 ferrite-verilog = { version = "0.1.0", path = "crates/ferrite-verilog" }
+ferrite-vhdl = { version = "0.1.0", path = "crates/ferrite-vhdl" }
 ferrite-aig = { version = "0.1.0", path = "crates/ferrite-aig" }
 ferrite-liberty = { version = "0.1.0", path = "crates/ferrite-liberty" }
 ferrite-map = { version = "0.1.0", path = "crates/ferrite-map" }

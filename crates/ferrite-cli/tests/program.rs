@@ -134,3 +134,20 @@ fn a_missing_device_is_an_error() {
         assert!(!directory.join("out.json").exists());
     }
 }
+
+#[test]
+fn reads_vhdl_but_not_together_with_verilog() {
+    let directory = directory("vhdl");
+    let source = "entity top is port (Clk, D : in bit; Q : out bit); end;\n\
+                  architecture rtl of top is begin Q <= not D; end;";
+    fs::write(directory.join("top.vhd"), source).unwrap();
+    fs::write(directory.join("other.v"), GOOD).unwrap();
+    let output = synth(&directory, &["top.vhd", "--lut", "4", "-o", "top.json"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(fs::read_to_string(directory.join("top.json")).unwrap().contains("\"Clk\""));
+    let output = synth(&directory, &["top.vhd", "other.v", "--lut", "4", "-o", "both.json"]);
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(message.contains("both VHDL and Verilog"), "{message}");
+    assert!(!directory.join("both.json").exists());
+}

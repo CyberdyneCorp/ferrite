@@ -1,6 +1,6 @@
 [package]
 name = "ferrite-synth"
-description = "Logic synthesis from Verilog to netlists, as a library without access to files"
+description = "Logic synthesis from Verilog or VHDL to netlists, as a library without access to files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,3 +26,4 @@ ferrite-opt.workspace = true
 ferrite-sat.workspace = true
 ferrite-sim.workspace = true
 ferrite-verilog.workspace = true
+ferrite-vhdl.workspace = true

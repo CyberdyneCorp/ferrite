@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-/// Logic synthesis: from Verilog to netlists for FPGAs and chips.
+/// Logic synthesis: from Verilog or VHDL to netlists for FPGAs and chips.
 #[derive(Parser)]
 #[command(version)]
 struct Arguments {

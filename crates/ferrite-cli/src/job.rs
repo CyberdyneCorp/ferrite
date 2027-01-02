@@ -14,7 +14,7 @@ use crate::simulator::{ChosenSimulator, GpuChoice};
 /// A design, and how to synthesize it.
 #[derive(clap::Args, Clone)]
 pub(crate) struct Job {
-    /// Verilog files.
+    /// Verilog files, or VHDL files with names that end in .vhd or .vhdl.
     #[arg(required = true)]
     pub(crate) files: Vec<PathBuf>,
     /// Top module. Needed when several modules are not used by others.
