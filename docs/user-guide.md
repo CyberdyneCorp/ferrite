@@ -69,6 +69,19 @@ clock and enable share a cell. The library must mark it as `clock_gating_integra
 Without the option, clocks reach all registers directly. Keep it so if an FPGA prototype or a tool for production tests reads the
 netlist, as Ferrite does not use cells with an input for tests.
 
+### Clock gates in the source
+
+A source in Verilog or SystemVerilog may have clock gates of its own:
+
+```verilog
+always @* if (!clk) latch = enable;
+assign gated = clk & latch;
+```
+
+Registers with the rising edge of `gated` then get `clk` and keep their values while `enable` is 0, which is the same.
+There is no latch and no gated clock in the netlist, so it also suits FPGAs. `--clock-gates` puts gates of the library back.
+If anything else reads `gated` or `latch`, such as a register with the falling edge or an output, the latch is an error.
+
 ## Layout with LibreLane
 
 [LibreLane](https://github.com/librelane/librelane) turns a netlist into a chip layout. It takes Ferrite's netlist in place
@@ -186,7 +199,7 @@ Everything else is an error with its place in the source. Most likely to matter:
 
 - `inout` ports and values of `z`
 - arrays of instances or gates, and user-defined primitives
-- signals that need a latch, as they are usually mistakes
+- signals that need a latch, as they are usually mistakes, except in [clock gates](#clock-gates-in-the-source)
 - logic loops without a register
 
 Arrays become registers, except for those in the memory cells of [iCE40](#ice40-fpgas) and
@@ -209,7 +222,9 @@ Supported, in addition to Verilog:
 These are ignored: `assert`, `assume`, `cover`, `restrict`, `property`, `sequence`, `final`, `$info`, and `timeunit`.
 `$error` and `$fatal` outside of procedures stop the synthesis if they are reached, and `$warning` warns.
 
-These are errors so far: `interface`, `always_latch`, `class`, `program`, `bind`, `real`, functions in other languages, methods of
+`always_latch` is accepted for [clock gates](#clock-gates-in-the-source).
+
+These are errors so far: `interface`, `class`, `program`, `bind`, `real`, functions in other languages, methods of
 enumerations, and default values of structure members.
 
 - `unique`, `unique0` and `priority` are promises, like `full_case` and `parallel_case`. If they do not hold, the
@@ -263,7 +278,7 @@ that print.
   a particular one.
 - **`full_case` and `parallel_case` are believed.** If no arm matches, or several do, the result is
   any value. Yosys behaves alike, but may choose another value.
-- **Latches are errors.** Yosys builds them.
+- **Latches are errors**, except in clock gates, which become enables. Yosys builds both as they are.
 - **Clock gating and flip-flops with scan** are not used.
 
 ## As a library

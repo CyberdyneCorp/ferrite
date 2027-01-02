@@ -106,6 +106,8 @@ struct Variable {
     read: bool,
     /// Bits that keep their value in some case, with the place of the procedure.
     latches: Vec<(Mask, Span)>,
+    /// Where it gets an initial value that is not constant.
+    unknown_start: Option<Span>,
 }
 
 impl Variable {
@@ -133,6 +135,7 @@ impl Variable {
             any_on_collision: false,
             read: false,
             latches: Vec::new(),
+            unknown_start: None,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Joins all drivers into the module and checks them.
 
-use ferrite_ir::{Array, Direction, Driver, Port, Value, Wire, WireId};
+use ferrite_ir::{Array, Direction, Driver, Port, Value, Wire, WireId, remove_clock_gates};
 
 use super::types::Type;
 use super::{Drive, Elaborator, Entity, ScopeId, Variable, VariableId};
@@ -51,7 +51,6 @@ impl Elaborator<'_> {
             array.initial = self.variables[array.wire.0 as usize].initial.clone();
         }
         for id in 0..self.variables.len() {
-            self.check_latches(id);
             let drives = self.checked_drives(id);
             let variable = &self.variables[id];
             self.out.wires.push(Wire {
@@ -59,6 +58,18 @@ impl Elaborator<'_> {
                 width: variable.total,
                 drivers: drives.iter().map(|d| Driver { lo: d.lo, value: d.value }).collect(),
             });
+        }
+        self.check_latches();
+        self.check_starts();
+    }
+
+    /// Reports initial values that are not constant, except for variables that nothing reads.
+    fn check_starts(&mut self) {
+        for variable in self.variables.iter().filter(|variable| variable.read) {
+            if let Some(span) = variable.unknown_start {
+                let message = format!("the initial value of `{}` is not constant", variable.name);
+                self.problems.error(span, message);
+            }
         }
     }
 
@@ -104,18 +115,23 @@ impl Elaborator<'_> {
         self.out.graph.concat(&parts)
     }
 
-    /// Reports bits that a combinational procedure would have to remember.
-    fn check_latches(&mut self, id: VariableId) {
-        let variable = &self.variables[id];
-        if !variable.read {
-            return;
-        }
-        for (_, span) in &variable.latches {
-            let message = format!(
-                "`{}` is not assigned on every path, which would need a latch",
-                variable.name
-            );
-            self.problems.error(*span, message);
+    /// Reports bits that a combinational procedure would have to remember, except in clock gates.
+    fn check_latches(&mut self) {
+        let latches = self.variables.iter().enumerate();
+        let latches: Vec<WireId> = latches
+            .filter(|(_, variable)| variable.read && !variable.latches.is_empty())
+            .map(|(id, _)| WireId(id as u32))
+            .collect();
+        let gates = remove_clock_gates(&mut self.out, &latches);
+        for latch in latches.iter().filter(|latch| !gates.contains(latch)) {
+            let variable = &self.variables[latch.0 as usize];
+            for (_, span) in &variable.latches {
+                let message = format!(
+                    "`{}` is not assigned on every path, which would need a latch",
+                    variable.name
+                );
+                self.problems.error(*span, message);
+            }
         }
     }
 

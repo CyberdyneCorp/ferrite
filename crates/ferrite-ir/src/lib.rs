@@ -5,12 +5,14 @@
 //! `ferrite-aig` lowers it to single bits.
 
 mod bits;
+mod clock_gate;
 mod control;
 mod graph;
 mod memory;
 mod module;
 
 pub use bits::Bits;
+pub use clock_gate::remove_clock_gates;
 pub use control::infer_controls;
 pub use graph::{Graph, ListId, Node, Op, Value};
 pub use memory::{

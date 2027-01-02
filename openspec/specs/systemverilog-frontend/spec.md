@@ -31,7 +31,7 @@ The frontend SHALL accept the types, packages, patterns, casts, operators and st
 - **THEN** its use SHALL be an error
 
 ### Requirement: Unsupported SystemVerilog is an error
-The frontend SHALL report an error with file, line and column for interfaces, `always_latch`, classes and every other construct it does not support, except those that the user guide lists as ignored.
+The frontend SHALL report an error with file, line and column for interfaces, classes and every other construct it does not support, except those that the user guide lists as ignored.
 
 #### Scenario: Interface
 - **WHEN** a file has an `interface`

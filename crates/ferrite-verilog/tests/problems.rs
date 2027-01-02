@@ -72,6 +72,46 @@ fn latches_are_errors() {
     refused(source, &["`q`", "latch"]);
 }
 
+/// A module with a clock gate and the given items.
+fn gated(latch: &str, items: &str) -> String {
+    format!(
+        "module t(input clk, e, d, output reg q, output o);\nreg l;\nalways @* {latch}\n\
+         wire g = clk & l;\n{items}\nendmodule"
+    )
+}
+
+#[test]
+fn clock_gates_are_no_latches() {
+    let (messages, accepted) = problems(&gated("if (!clk) l = e;", "always @(posedge g) q <= d;"));
+    assert!(accepted, "{messages}");
+}
+
+/// In all of these, the latch itself can be seen.
+#[test]
+fn latches_in_other_gates_are_errors() {
+    let stores = "always @(posedge g) q <= d;";
+    for (latch, items) in [
+        ("if (clk) l = e;", stores),
+        ("if (!e) l = d;", stores),
+        ("if (!clk) l = e;", "always @(negedge g) q <= d;"),
+        ("if (!clk) l = e;", "always @(posedge g) q <= d;\nassign o = l;"),
+        ("if (!clk) l = e;", "always @(posedge g) q <= d;\nassign o = g;"),
+        ("if (!clk) l = e;", "always @(posedge clk) q <= g;"),
+        ("if (!clk) l = e;", "always @(posedge g or posedge l) if (l) q <= 0; else q <= d;"),
+    ] {
+        refused(&gated(latch, items), &["test.v:3:", "`l`", "latch"]);
+    }
+}
+
+/// Regression: Ibex gives a signal that nothing reads such a value.
+#[test]
+fn initial_values_must_be_constant_where_they_are_read() {
+    let source = "module t(input a, output q);\nreg unused = a;\nassign q = a;\nendmodule";
+    assert!(problems(source).1, "{}", problems(source).0);
+    let source = "module t(input a, output q);\nreg r = a;\nassign q = r;\nendmodule";
+    refused(source, &["test.v:2:", "`r`", "not constant"]);
+}
+
 #[test]
 fn several_drivers_are_errors() {
     refused("module t(input a, b, output q);\nassign q = a;\nassign q = b;\nendmodule", &["`q`"]);

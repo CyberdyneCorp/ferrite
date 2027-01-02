@@ -51,12 +51,20 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Memory | 35 MB | 91 MB | |
 | | Area | 87 239 µm² | 83 352 µm² | **4.7 % worse** |
 | | Longest path | 7.58 ns | 13.25 ns | 43 % better |
+| Complete Ibex, LUT4 | Time | 0.215 s | 8.43 s | 39 times as fast |
+| | LUTs | 7434 | 7318 | **1.6 % worse** |
+| Complete Ibex, LUT6 | Time | 0.274 s | 9.33 s | 34 times as fast |
+| | LUTs | 4846 | 5179 | 6 % better |
+| Complete Ibex, sky130 | Time | 0.505 s | 10.6 s | 21 times as fast |
+| | Area | 135 359 µm² | 133 388 µm² | **1.5 % worse** |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
 runs on demand only, with `just biriscv`, and each tool ran once.
 
 Ibex is written in SystemVerilog and is read from its original source, by Yosys 0.72 with `read_slang`. It is the only design here that
-becomes larger than with Yosys. `just ibex` repeats this.
+becomes larger than with Yosys. `just ibex` repeats this. The complete Ibex also has the register file and the clock gate. Yosys keeps the
+gate as a latch and an AND of the clock, and Ferrite turns it into enables of the registers. For `read_slang`, one
+initial value of an unused signal becomes an assignment, which does not change Ferrite's netlist.
 
 For sky130, both tools add buffers and choose strengths for speed; Yosys does so with `abc -constr`. OpenSTA measures the
 longest paths of both netlists. Yosys hands ABC only the logic between the registers, so ABC does not know what the
