@@ -41,6 +41,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -63,6 +64,10 @@ ANY_ON_COLLISION = re.compile(r"\bno_rw_check\b")
 PROMISE = re.compile(r"\bparallel_case\b")
 FULL_CASE = "promised_full_case"
 
+
+# What ABC says after a proof, and the seconds after which a second way to prove joins the first.
+EQUAL = "Networks are equivalent"
+HEAD_START = 60
 
 # Random values for points that are not proven.
 PATTERNS = 65536
@@ -908,6 +913,48 @@ def run(command, timeout):
     return done.stdout
 
 
+def first_proof(commands, timeout, head_start=HEAD_START):
+    """The output of the first command that proves the designs equal, or that of the last one.
+
+    Each command starts when those before it have ended, or have run for some time.
+    """
+    def start(at):
+        if at:
+            ended[at - 1].wait(head_start)
+        if proven.is_set():
+            return None
+        process = subprocess.Popen(commands[at], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        processes.append(process)
+        if proven.is_set():
+            process.kill()
+        try:
+            output = process.communicate(timeout=timeout)[0]
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            return None
+        finally:
+            ended[at].set()
+        if process.returncode:
+            return f"failed: {output.replace(EQUAL, '')}"
+        if EQUAL in output:
+            proven.set()
+            for other in processes:
+                if other.poll() is None:
+                    other.kill()
+        return output
+
+    proven, ended, processes = threading.Event(), [threading.Event() for _ in commands], []
+    with concurrent.futures.ThreadPoolExecutor(len(commands)) as pool:
+        outputs = list(pool.map(start, range(len(commands))))
+    proofs = [output for output in outputs if output and EQUAL in output]
+    if proofs:
+        return proofs[0]
+    if outputs[-1] is None:
+        raise subprocess.TimeoutExpired(commands[-1], timeout)
+    return outputs[-1]
+
+
 def width_of(signal, wires):
     """Number of bits of a signal in RTLIL: a wire, part of one, or several in braces."""
     width = 0
@@ -1089,15 +1136,14 @@ def compare(source, mapped, folder, promised, free, keeps_start, rams, options):
     aig.write(aig_files[0], [a for a, _ in masks])
     aig.write(aig_files[1], [b for _, b in masks])
     # The newer `&cec` is much faster for large memories. Only `cec` tells which outputs differ.
-    for command in ("&cec", "cec"):
-        command = f"{command} -T {options.timeout} {aig_files[0]} {aig_files[1]}"
-        answer = run(["yosys-abc", "-c", command], options.timeout + 10)
-        if "Networks are equivalent" in answer:
-            break
+    # It is also faster for some large cores, so it joins if the other one takes long.
+    commands = [["yosys-abc", "-c", f"{command} -T {options.timeout} {aig_files[0]} {aig_files[1]}"]
+                for command in ("&cec", "cec")]
+    answer = first_proof(commands, options.timeout + 10)
     detail = f"{len(pairs)} points, {registers} register bits"
     if skipped:
         detail += f"; {len(skipped)} more NOT proven, only equal for {PATTERNS} random values"
-    if "Networks are equivalent" in answer:
+    if EQUAL in answer:
         return True, [], detail
     # Newer versions of ABC also list the values of all inputs and outputs.
     differing = re.findall(r"^Output po0*(\d+): Value", answer, re.M)
