@@ -1,5 +1,5 @@
 // top: ram_ports
-// targets: ice40
+// targets: ice40 ecp5
 // Memories with the kinds of ports that decide how a write meets a read.
 
 module ram_ports (

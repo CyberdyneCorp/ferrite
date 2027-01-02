@@ -31,8 +31,8 @@ pub use ferrite_verilog::{Compiled, Options, compile};
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{
-    MapError, Multiplier, adapt_flops, adapt_to_ecp5, adapt_to_ice40, map_cells, map_ecp5,
-    map_ice40, map_luts, use_block_ram, use_lut_memory, use_multipliers,
+    BlockRam, MapError, Multiplier, adapt_flops, adapt_to_ecp5, adapt_to_ice40, map_cells,
+    map_ecp5, map_ice40, map_luts, use_block_ram, use_lut_memory, use_multipliers,
 };
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
@@ -200,9 +200,11 @@ pub fn synthesize(
     }
     infer_controls(&mut module);
     if target.is_ice40() {
-        use_block_ram(&mut module);
+        use_block_ram(&mut module, BlockRam::Ice40);
     }
     if matches!(target, Target::Ecp5) {
+        // What is too small for it goes to LUT memory.
+        use_block_ram(&mut module, BlockRam::Ecp5);
         use_lut_memory(&mut module);
         use_multipliers(&mut module, Multiplier::Ecp5);
     }

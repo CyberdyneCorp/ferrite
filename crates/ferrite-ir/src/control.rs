@@ -1,23 +1,22 @@
 //! Finds synchronous resets and enables in the logic before registers.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{Graph, Module, Op, Register, SyncReset, Value};
+use crate::{Graph, Module, Op, Register, SyncReset, Value, WireId};
 
 /// Registers narrower than this keep their enable in the logic, as its own logic would cost more
-/// than it saves.
+/// than it saves. Memory cells have one in any case.
 const MIN_ENABLE_WIDTH: u32 = 2;
 
 /// Moves choices before registers into their synchronous reset and enable. Use it for targets whose
 /// flip-flops have these inputs.
 pub fn infer_controls(module: &mut Module) {
+    let arrays: FxHashSet<WireId> = module.arrays.iter().map(|array| array.wire).collect();
     for register in &mut module.registers {
         if register.async_reset.is_none() {
             infer_reset(&mut module.graph, register);
         }
-        if register.width() >= MIN_ENABLE_WIDTH {
-            infer_enable(&mut module.graph, register);
-        }
+        infer_enable(&mut module.graph, register, &arrays);
     }
 }
 
@@ -32,12 +31,27 @@ fn infer_reset(graph: &mut Graph, register: &mut Register) {
     }
 }
 
-fn infer_enable(graph: &mut Graph, register: &mut Register) {
+fn infer_enable(graph: &mut Graph, register: &mut Register, arrays: &FxHashSet<WireId>) {
+    let narrow = register.width() < MIN_ENABLE_WIDTH;
+    if narrow && arrays.is_empty() {
+        return;
+    }
     let mut split = Split { graph, hold: register.hold, known: FxHashMap::default() };
     let (enable, data) = split.visit(register.next);
-    if graph.constant_of(enable).is_none() {
+    if graph.constant_of(enable).is_none() && (!narrow || reads_element(graph, data, arrays)) {
         register.enable = Some(enable);
         register.next = data;
+    }
+}
+
+/// Whether a value comes straight from an array.
+fn reads_element(graph: &Graph, value: Value, arrays: &FxHashSet<WireId>) -> bool {
+    match graph.node(value).op {
+        Op::Slice { of, .. } => reads_element(graph, of, arrays),
+        Op::Select { of, .. } => {
+            matches!(graph.node(of).op, Op::Wire(wire) if arrays.contains(&wire))
+        }
+        _ => false,
     }
 }
 
@@ -86,7 +100,7 @@ impl Split<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Bits, WireId};
+    use crate::Bits;
 
     #[test]
     fn finds_reset_and_enable() {

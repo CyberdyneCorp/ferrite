@@ -30,6 +30,7 @@ holds again after a clock.
 
 import argparse
 import concurrent.futures
+import dataclasses
 import copy
 import functools
 import json
@@ -49,12 +50,13 @@ FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
 INVERSE = "$inverse"
 # FPGAs whose cells Yosys can describe.
 FPGAS = {name: "read_verilog -defer +/ice40/cells_sim.v" for name in ("ice40", "ice40up")}
-FPGAS["ecp5"] = f"read_verilog -defer +/ecp5/cells_sim.v {ROOT}/tools/ecp5_multiplier.v"
+FPGAS["ecp5"] = f"read_verilog -defer +/ecp5/cells_sim.v {ROOT}/tools/ecp5_multiplier.v " \
+                f"{ROOT}/tools/ecp5_block_ram.v"
 
 # An element of an array, and one of its bits.
 ELEMENT = re.compile(r"(.*?)\[(-?\d+)\](?:\[(\d+)\])?")
 # State of the netlist that the source does not have: of block RAMs, and of writes that wait.
-EXTRA = re.compile(r"\$(ram\d+\[\d+\]\.(memory\[|RDATA_I)|ram$|(ram\d+\$)?forward(\[\d+\])?$|data$|"
+EXTRA = re.compile(r"\$(ram\d+\[\d+\]\.(memory\[|RDATA_I|q(\[|$))|ram$|(ram\d+\$)?forward(\[\d+\])?$|data$|"
                    r"written\[\d+\]$|write_\w+\[\d+\]$)")
 ANY_ON_COLLISION = re.compile(r"\bno_rw_check\b")
 
@@ -82,11 +84,13 @@ class Aig:
         return self.inputs.setdefault(name, 2 * (len(self.inputs) + 1))
 
     def both(self, a, b):
-        a, b = max(a, b), min(a, b)
-        if b == 0 or a == b ^ 1:
+        if a == 0 or b == 0 or a == b ^ 1:
             return 0
         if b == 1 or a == b:
             return a
+        if a == 1:
+            return b
+        a, b = max(a, b), min(a, b)
         if (a, b) not in self.index:
             # Gates are numbered behind the inputs when the file is written.
             self.ands.append((a, b))
@@ -333,6 +337,117 @@ def constants_of(module, removed, free):
                 guess[state] = 1
 
 
+@dataclasses.dataclass
+class Ice40Ram:
+    """An SB_RAM40_4K, as Yosys describes it: registers for a whole row, of which the output takes some."""
+    name: str
+    memory: str
+    low: int
+    width: int
+    # Names of the registers with the address, if the read shows an element at any time.
+    address: str | None
+    mode: int
+
+    ADDRESS_WIDTH = 11
+
+    def places(self):
+        """Element, bit and state for each bit of the cell that belongs to the array."""
+        shared = 1 << self.mode
+        for row, pin in ((row, pin) for row in range(256) for pin in range(16)):
+            bit = pin // shared
+            if bit < self.width:
+                yield row + 256 * (pin % shared), self.low + bit, f"{self.name}.memory[{row}][{pin}]"
+
+    def outputs(self, bit):
+        """The registers whose OR is a bit of the output."""
+        shared = 1 << self.mode
+        return [f"{self.name}.RDATA_I[{(bit - self.low) * shared + at}]" for at in range(shared)]
+
+    def read_address(self, at):
+        return f"{self.name}.RADDR[{at}]"
+
+    def collision(self, pin, equal, aig):
+        """Output registers that may read what is written, each with the condition for it."""
+        if pin("RCLK") != pin("WCLK"):
+            return
+        hit = 1
+        for enable in ("RE", "RCLKE", "WE", "WCLKE"):
+            hit = aig.both(hit, pin(enable))
+        for at in range(8):
+            hit = aig.both(hit, equal(pin(f"RADDR[{at}]"), pin(f"WADDR[{at}]")))
+        for at in range(16):
+            masked = aig.either(pin(f"WMASK_I[{at}]"), pin(f"RMASK_I[{at}]"))
+            yield f"{self.name}.RDATA_I[{at}]", aig.both(hit, masked ^ 1)
+
+
+@dataclasses.dataclass
+class Ecp5Ram:
+    """A DP16KD, as tools/ecp5_block_ram.v describes it."""
+    name: str
+    memory: str
+    low: int
+    width: int
+    address: str | None
+    # Width of a word, and its pin for each bit.
+    word: int
+    pins: list
+
+    # What the model takes for granted.
+    PARAMETERS = {"CLKAMUX": "CLKA", "CLKBMUX": "CLKB", "REGMODE_A": "NOREG", "REGMODE_B": "NOREG",
+                  "RESETMODE": "SYNC", "GSR": "DISABLED"}
+    PINS = {"WEB": "0", "RSTA": "0", "RSTB": "0", "OCEA": "1", "OCEB": "1",
+            **{f"CS{port}{at}": "0" for port in "AB" for at in range(3)}}
+
+    @property
+    def shift(self):
+        """The lowest bit of the address that belongs to the number of the word."""
+        return {1: 0, 2: 1, 4: 2, 9: 3, 18: 4, 36: 5}[self.word]
+
+    @property
+    def ADDRESS_WIDTH(self):
+        return 14 - self.shift
+
+    def places(self):
+        for element in range(1 << self.ADDRESS_WIDTH):
+            for bit, pin in enumerate(self.pins):
+                yield element, self.low + bit, f"{self.name}.memory[{element}]{self.place(pin)}"
+
+    def place(self, pin):
+        return f"[{pin}]" if self.word > 1 else ""
+
+    def outputs(self, bit):
+        return [f"{self.name}.q{self.place(self.pins[bit - self.low])}"]
+
+    def read_address(self, at):
+        return f"{self.name}.ADB{self.shift + at}"
+
+    def collision(self, pin, equal, aig):
+        if pin("CLKB") != pin("CLKA"):
+            return
+        hit = 1
+        for enable in ("CEA", "WEA", "CEB"):
+            hit = aig.both(hit, pin(enable))
+        for at in range(self.shift, 14):
+            hit = aig.both(hit, equal(pin(f"ADA{at}"), pin(f"ADB{at}")))
+        for at in self.pins:
+            enable = pin(f"ADA{at // 9}") if self.word >= 18 else 1
+            yield f"{self.name}.q{self.place(at)}", aig.both(hit, enable)
+
+    def check(self, cell):
+        """Refuses what the model does not cover, and returns how many words the addresses can reach."""
+        parameters, pins = cell["parameters"], {pin: net[0] for pin, net in cell["connections"].items()}
+        for found, all_wanted in ((parameters, self.PARAMETERS), (pins, self.PINS)):
+            for key, wanted in all_wanted.items():
+                if found.get(key) != wanted:
+                    raise Mismatch(f"{self.name} has {key} {found.get(key)}, not {wanted}")
+        if parameters["DATA_WIDTH_A"] != parameters["DATA_WIDTH_B"]:
+            raise Mismatch(f"{self.name} writes and reads words of different widths")
+        high = 13
+        while high > self.shift and pins[f"ADA{high}"] == pins[f"ADB{high}"] == "0":
+            high -= 1
+        return 2 << high - self.shift
+
+
 class Memories:
     """The state of arrays in memory cells, as a function of the state of the netlist."""
 
@@ -349,13 +464,11 @@ class Memories:
         self.may_collide = may_collide
         # Every place of a bit, as there may be a copy for each read port.
         self.places = {}
-        for name, memory, low, width, mode, _ in rams:
-            shared = 1 << mode
-            for row, pin in ((row, pin) for row in range(256) for pin in range(16)):
-                element, bit = row + 256 * (pin % shared), pin // shared
-                state = self.nets.get(f"{name}.memory[{row}][{pin}]")
-                if bit < width and state in self.states:
-                    self.places.setdefault((memory, element, low + bit), []).append(state)
+        for ram in rams:
+            for element, bit, name in ram.places():
+                state = self.nets.get(name)
+                if state in self.states:
+                    self.places.setdefault((ram.memory, element, bit), []).append(state)
 
         for name, memory, first, low, width in lut_rams:
             for row, bit in ((row, bit) for row in range(16) for bit in range(width)):
@@ -364,7 +477,7 @@ class Memories:
                     self.places.setdefault((memory, first + row, low + bit), []).append(state)
 
         # The bits of the source's arrays, by register. Their first element may have any number.
-        memories = {memory for _, memory, *_ in [*rams, *lut_rams]}
+        memories = {ram.memory for ram in rams} | {memory for _, memory, *_ in lut_rams}
         elements = {}
         for _, pins in gold.flops if self.any else []:
             for name in gold.names.get(pins["Q"], []):
@@ -398,24 +511,19 @@ class Memories:
     def collisions(self):
         """When the output registers of block RAMs store a bit that is written at the same moment."""
         found, aig = {}, self.aig
-        for name, *_, address in self.rams:
+
+        def equal(a, b):
+            return self.gate.differ(a, b) ^ 1
+
+        for ram in self.rams:
             # A promise about reads into registers says nothing about other reads.
-            if not self.may_collide and not address:
+            if not self.may_collide and not ram.address:
                 continue
 
             def pin(what):
-                return self.gate.value(self.nets[f"{name}.{what}"])[0]
+                return self.gate.value(self.nets[f"{ram.name}.{what}"])[0]
 
-            if pin("RCLK") != pin("WCLK"):
-                continue
-            hit = 1
-            for enable in ("RE", "RCLKE", "WE", "WCLKE"):
-                hit = aig.both(hit, pin(enable))
-            for at in range(8):
-                hit = aig.both(hit, self.gate.differ(pin(f"RADDR[{at}]"), pin(f"WADDR[{at}]")) ^ 1)
-            for at in range(16):
-                masked = aig.either(pin(f"WMASK_I[{at}]"), pin(f"RMASK_I[{at}]"))
-                found[self.nets[f"{name}.RDATA_I[{at}]"]] = aig.both(hit, masked ^ 1)
+            found.update((self.nets[net], hit) for net, hit in ram.collision(pin, equal, aig))
         return found
 
     def nearest(self, name, what):
@@ -515,11 +623,10 @@ class Followers:
         self.elements = {key: state for state, key in memories.elements.items()}
         # The cells of each port, ports of one memory together.
         self.ports = {}
-        for name, memory, low, width, mode, address in memories.rams:
-            if address:
-                port = re.match(r"(.*\$ram\d+)\[\d+\]$", name)[1]
-                cells = self.ports.setdefault(memory, {}).setdefault(port, (address.split(), []))[1]
-                cells.append((name, low, width, mode))
+        for ram in memories.rams:
+            if ram.address:
+                port = re.match(r"(.*\$ram\d+)\[\d+\]$", ram.name)[1]
+                self.ports.setdefault(ram.memory, {}).setdefault(port, (ram.address.split(), []))[1].append(ram)
 
     def address(self, names):
         """The bits of an address in the source now."""
@@ -559,9 +666,7 @@ class Followers:
 
     def pins(self, cell, bit):
         """The registers in a block RAM whose OR is a bit of its output."""
-        name, low, _, mode = cell
-        shared = 1 << mode
-        nets = (self.memories.nets[f"{name}.RDATA_I[{(bit - low) * shared + at}]"] for at in range(shared))
+        nets = [self.memories.nets[name] for name in cell.outputs(bit)]
         return [net for net in nets if net in self.gate.states]
 
     def differ(self, a, b):
@@ -587,7 +692,7 @@ class Followers:
                             bits[flag] = aig.both(bits[flag][0], clash ^ 1), 0
                 bound.append((flags, address))
                 for cell in cells:
-                    for bit in range(cell[1], cell[1] + cell[2]):
+                    for bit in range(cell.low, cell.low + cell.width):
                         element, unknown = self.read(memory, bit, address, False)
                         flag = self.flag(port, bit)
                         takes = bits[flag][0] if flag else 0
@@ -618,12 +723,12 @@ class Followers:
             before = []
             for port, (names, cells) in ports.items():
                 # Where the source has an unknown address, that of the netlist counts.
-                address = [self.gate.value(self.memories.nets[f"{cells[0][0]}.RADDR[{at}]"])
+                address = [self.gate.value(self.memories.nets[cells[0].read_address(at)])
                            for at in range(len(names))]
                 yield from self.addresses(port, names, cells, address)
                 flags = self.flags(memory, port)
                 for cell in cells:
-                    for bit in range(cell[1], cell[1] + cell[2]):
+                    for bit in range(cell.low, cell.low + cell.width):
                         shown = (0, 0)
                         for pin in self.pins(cell, bit):
                             shown = later.gate("$_OR_", shown, later.value(pin))
@@ -661,12 +766,12 @@ class Followers:
                     stored, unknown = self.gate.value(self.gate.states[kept]["D"])
                     yield f"{port} address {at} kept", address[at], (stored ^ flip, unknown)
             yield f"{port} address {at}", wanted, address[at]
-            for name, *_ in cells[1:]:
+            for cell in cells[1:]:
                 yield f"{port} address {at} copy", address[at], \
-                    self.gate.value(self.memories.nets[f"{name}.RADDR[{at}]"])
-        for name, _, _, mode in cells:
-            for at in range(len(names), 11):
-                yield f"{port} address {at}", (0, 0), self.gate.value(self.memories.nets[f"{name}.RADDR[{at}]"])
+                    self.gate.value(self.memories.nets[cell.read_address(at)])
+        for cell in cells:
+            for at in range(len(names), cell.ADDRESS_WIDTH):
+                yield f"{port} address {at}", (0, 0), self.gate.value(self.memories.nets[cell.read_address(at)])
         memory = re.match(r"(.*)\$ram\d+$", port)[1]
         known = any(key[0] == memory and self.gold.initial(state) is not None
                     for key, state in self.elements.items()) or \
@@ -684,7 +789,7 @@ class Followers:
         memory = re.match(r"(.*)\$ram\d+$", port)[1]
         used = set()
         for cell in cells:
-            for bit in range(cell[1], cell[1] + cell[2]):
+            for bit in range(cell.low, cell.low + cell.width):
                 used |= {*self.pins(cell, bit), self.flag(port, bit),
                          self.memories.nets.get(f"{memory}$written[{bit}]")}
         kinds = {pins["Q"]: kind for kind, pins in self.gate.flops}
@@ -772,9 +877,14 @@ def sabotage(path):
     netlist = json.loads(path.read_text())
     (module,) = netlist["modules"].values()
     for cell in module["cells"].values():
+        pins = cell["connections"]
+        if cell["type"] == "DP16KD":
+            pins["ADB5"], pins["ADB6"] = pins["ADB6"], pins["ADB5"]
+            path.write_text(json.dumps(netlist))
+            return
         pin = {"SB_RAM40_4K": "RADDR", "TRELLIS_DPR16X4": "RAD"}.get(cell["type"])
         if pin:
-            address = cell["connections"][pin]
+            address = pins[pin]
             address[:2] = address[1], address[0]
             path.write_text(json.dumps(netlist))
             return
@@ -858,7 +968,11 @@ def to_gates(read, top, out, timeout, verify="", memory=""):
     steps = f"{read}; hierarchy -check -top {top}; proc; flatten -noscopeinfo; {memory}memory_collect; memory_map; " \
             f"{verify}techmap -map {ROOT}/tools/pmux.v; simplemap; techmap; simplemap; dffunmap; opt_clean; write_json {out}"
     run(["yosys", "-q", "-p", steps], timeout)
-    return json.loads(out.read_text())["modules"][top]
+    try:
+        return json.loads(out.read_text())["modules"][top]
+    except json.JSONDecodeError as error:
+        # Yosys does not report it when it cannot write everything.
+        raise Mismatch(f"{out} is incomplete, perhaps as its disk is full") from error
 
 
 def promises_hold(gold, aig):
@@ -872,16 +986,26 @@ def promises_hold(gold, aig):
 
 
 def block_rams(netlist):
-    """Name, memory, lowest bit, width, mode and address registers of each block RAM in a netlist."""
+    """The block RAMs in a netlist. Tells the model of a DP16KD how many of its words matter."""
     if netlist.suffix != ".json":
         return []
-    (module,) = json.loads(netlist.read_text())["modules"].values()
+    design = json.loads(netlist.read_text())
+    (module,) = design["modules"].values()
     found = []
     for name, cell in module["cells"].items():
+        if cell["type"] not in ("SB_RAM40_4K", "DP16KD"):
+            continue
+        notes, parameters = cell["attributes"], cell["parameters"]
+        common = name, notes["memory"], int(notes["memory_bit"]), int(notes["memory_width"]), \
+            notes.get("read_address")
         if cell["type"] == "SB_RAM40_4K":
-            notes = cell["attributes"]
-            found.append((name, notes["memory"], int(notes["memory_bit"]), int(notes["memory_width"]),
-                          int(cell["parameters"]["READ_MODE"], 2), notes.get("read_address")))
+            found.append(Ice40Ram(*common, int(parameters["READ_MODE"], 2)))
+        else:
+            pins = [int(pin) for pin in notes["memory_pins"].split()]
+            found.append(Ecp5Ram(*common, int(parameters["DATA_WIDTH_B"], 2), pins))
+            parameters["WORDS"] = f"{found[-1].check(cell):032b}"
+    if any(isinstance(ram, Ecp5Ram) for ram in found):
+        netlist.write_text(json.dumps(design))
     return found
 
 
@@ -907,6 +1031,7 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
         models = folder / "models.v"
         run(["yosys", "-q", "-p", f"{library}write_verilog {models}"], timeout)
         run(["iverilog", "-g2005", "-t", "null", "-s", top, netlist, models], timeout)
+    rams = block_rams(netlist), lut_rams(netlist)
     processes, renamed = folder / "source.il", folder / "source.v"
     renamed.write_text(re.sub(r"\bfull_case\b", FULL_CASE, design.read_text(errors="replace")))
     run(["yosys", "-q", "-p", f"read_verilog -I {includes} {renamed}; hierarchy -check -top {top}; "
@@ -920,7 +1045,7 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
                              # Joins the write ports that the model of a block RAM has for each bit.
                              "memory_share; ")
         source, mapped = source.result(), mapped.result()
-    free, rams = set(), (block_rams(netlist), lut_rams(netlist))
+    free = set()
     may_collide = not ANY_ON_COLLISION.search(design.read_text(errors="replace"))
     while True:
         equal, wrong, detail = compare(source, mapped, folder, promised, free, not liberty,
@@ -963,8 +1088,12 @@ def compare(source, mapped, folder, promised, free, keeps_start, rams, options):
     masks += [(0, aig.both(b[1], k)) for (_, _, b), (_, _, k) in zip(pairs, known)]
     aig.write(aig_files[0], [a for a, _ in masks])
     aig.write(aig_files[1], [b for _, b in masks])
-    command = f"cec -T {options.timeout} {aig_files[0]} {aig_files[1]}"
-    answer = run(["yosys-abc", "-c", command], options.timeout + 10)
+    # The newer `&cec` is much faster for large memories. Only `cec` tells which outputs differ.
+    for command in ("&cec", "cec"):
+        command = f"{command} -T {options.timeout} {aig_files[0]} {aig_files[1]}"
+        answer = run(["yosys-abc", "-c", command], options.timeout + 10)
+        if "Networks are equivalent" in answer:
+            break
     detail = f"{len(pairs)} points, {registers} register bits"
     if skipped:
         detail += f"; {len(skipped)} more NOT proven, only equal for {PATTERNS} random values"

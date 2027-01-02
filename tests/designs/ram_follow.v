@@ -1,5 +1,5 @@
 // top: ram_follow
-// targets: ice40
+// targets: ice40 ecp5
 // Memories whose reads show an element at any time, with an address from registers.
 module ram_follow (
     input clk, input reset, input we, input step, input [1:0] bytes,

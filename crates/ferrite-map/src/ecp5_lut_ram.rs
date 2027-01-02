@@ -131,7 +131,7 @@ impl Port<'_> {
             inputs,
             outputs: vec![("DO", WIDTH)],
             names: Vec::new(),
-            path: Some(BlockPath { from: &["RAD"], levels: 2 }),
+            path: BlockPath { from: &["RAD"], levels: 2 },
         });
         let output = module.graph.output(block, 0, WIDTH);
         module.graph.slice(output, 0, place.width)

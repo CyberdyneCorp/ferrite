@@ -86,9 +86,6 @@ enum Source {
     Block { block: u32, output: u32, bit: u32 },
 }
 
-/// Levels of logic that a block takes as long as after its clock.
-const BLOCK_LEVEL: u32 = 2;
-
 struct Draft<'a> {
     module: &'a Module,
     style: Style,
@@ -591,7 +588,11 @@ impl<'a> Resolver<'a> {
     fn add_block(&mut self, block: u32) -> Result<usize, u32> {
         let source = &self.draft.module.blocks[block as usize];
         let count = source.outputs.iter().map(|output| output.1).sum();
-        let mut first = if let Some(path) = source.path {
+        let path = source.path;
+        let mut first = if path.from.is_empty() {
+            let outputs = (0..count).map(|_| self.out.aig.add_late_input(path.levels));
+            outputs.map(Lit::node).min().unwrap_or(0)
+        } else {
             let mut inputs = Vec::new();
             for &(_, value) in source.inputs.iter().filter(|(name, _)| path.from.contains(name)) {
                 for lit in self.draft.word(value) {
@@ -602,9 +603,6 @@ impl<'a> Resolver<'a> {
                 *input = Lit::FALSE;
             }
             self.out.aig.add_passage(inputs, count, path.levels).node()
-        } else {
-            let outputs = (0..count).map(|_| self.out.aig.add_late_input(BLOCK_LEVEL));
-            outputs.map(Lit::node).min().unwrap_or(0)
         };
         let outputs = source.outputs.iter().map(|&(name, width)| {
             first += width;

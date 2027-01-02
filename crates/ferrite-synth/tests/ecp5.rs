@@ -168,3 +168,77 @@ fn signs_reach_the_multiplier() {
     assert_eq!(signed("SIGNEDA"), Some(Net::Constant(true)));
     assert_eq!(signed("SIGNEDB"), Some(Net::Constant(false)));
 }
+
+/// An array with the given number of words, one clocked read, and a write that never meets it.
+fn array(width: u32, depth: u32, write: bool) -> String {
+    let store = if write { "if (we) m[wa] <= d; else" } else { "" };
+    format!(
+        "module top(input c, we, input [13:0] wa, ra, input [{0}:0] d, output reg [{0}:0] q);
+         reg [{0}:0] m [0:{1}]; integer i; initial for (i = 0; i < 40; i = i + 1) m[i] = i * 77;
+         always @(posedge c) {store} if (ra[0] | we) q <= m[wa]; endmodule",
+        width - 1,
+        depth - 1
+    )
+}
+
+/// The narrowest words that have enough places for the array, as wide as 36 bits.
+#[test]
+fn large_arrays_use_block_ram() {
+    for (width, depth, rams, word) in [
+        (36, 512, 1, 36),
+        (40, 512, 2, 36),
+        (18, 1024, 1, 18),
+        (32, 1024, 2, 18),
+        (9, 2048, 1, 9),
+        (4, 4096, 1, 4),
+        (2, 8192, 1, 2),
+        (1, 8200, 1, 1),
+    ] {
+        let result = map(&array(width, depth, true));
+        let cells = primitives(&result, "DP16KD");
+        assert_eq!(cells.len(), rams, "{width} x {depth}");
+        assert_eq!(parameter(cells[0], "DATA_WIDTH_B"), format!("{word:032b}"));
+    }
+}
+
+/// A block RAM needs 2048 bits, or 4096 if nothing writes them. Less goes to LUT memory or logic.
+#[test]
+fn small_arrays_leave_block_ram_alone() {
+    let count = |width, depth, write, kind: &str| {
+        cells(&array(width, depth, write)).get(kind).copied().unwrap_or(0)
+    };
+    assert_eq!(count(32, 64, true, "DP16KD"), 1);
+    assert_eq!(count(32, 63, true, "DP16KD"), 0);
+    assert!(count(32, 63, true, "TRELLIS_DPR16X4") > 0);
+    // The second cell would only have 4 bits of each word.
+    assert_eq!(count(40, 64, true, "DP16KD"), 0);
+    assert_eq!(count(8, 512, false, "DP16KD"), 1);
+    assert_eq!(count(8, 500, false, "DP16KD"), 0);
+}
+
+/// Bytes with enables of their own share a cell. Each takes one of its 2 or 4 groups of 9 bits.
+#[test]
+fn bytes_share_a_block_ram() {
+    let source = |depth: u32| {
+        format!(
+            "module top(input c, input [3:0] we, input [9:0] wa, ra, input [31:0] d, output reg [31:0] q);
+             (* no_rw_check *) reg [31:0] m [0:{depth}]; integer i;
+             always @(posedge c) begin
+                 for (i = 0; i < 4; i = i + 1) if (we[i]) m[wa][8 * i +: 8] <= d[8 * i +: 8];
+                 q <= m[ra];
+             end endmodule"
+        )
+    };
+    assert_eq!(cells(&source(511))["DP16KD"], 1);
+    assert_eq!(cells(&source(1023))["DP16KD"], 2);
+    assert_eq!(cells(&source(1023)).get("TRELLIS_FF"), None);
+}
+
+/// Other registers of one bit keep their enable in logic, and then a read would not go straight into one.
+#[test]
+fn single_bits_keep_the_enable_of_a_read() {
+    let source = "module top(input c, we, re, input [11:0] wa, ra, input d, output reg q);
+                  (* no_rw_check *) reg m [0:4095];
+                  always @(posedge c) begin if (we) m[wa] <= d; if (re) q <= m[ra]; end endmodule";
+    assert_eq!(cells(source), BTreeMap::from([("DP16KD".to_owned(), 1)]));
+}

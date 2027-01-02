@@ -1,0 +1,5 @@
+- [x] 1.1 Share the code for block RAM between FPGAs, with the same netlists for the iCE40
+- [x] 1.2 `DP16KD` cells
+- [x] 1.3 Enables of registers with one bit that read an array
+- [x] 1.4 Model for the proof, tried with wrong netlists
+- [x] 1.5 Tests, placement and documentation
