@@ -1,6 +1,6 @@
 # Roadmap
 
-Each milestone is one or more OpenSpec changes. M0, M1, T1 and the first part of M2 are specified so
+Each milestone is one or more OpenSpec changes. M0, M1, M2 and T1 are specified so
 far; later ones are direction, not commitment.
 
 | Milestone | Outcome | Done when |
@@ -13,11 +13,12 @@ far; later ones are direction, not commitment.
 | **M4** ASIC | Timing-driven mapping, buffering, sizing, clock gates | LibreLane accepts the netlist in place of Yosys's |
 | **M5** SystemVerilog | The synthesizable part of IEEE 1800-2017 | Ibex synthesizes from its original source |
 | **M6** VHDL | The synthesizable part of VHDL-2008, in the same IR | A mixed-language design synthesizes |
-| **M7** Better circuits | Design space exploration, delay-aware restructuring, GPU-evaluated candidates | Beats Yosys/ABC on area or delay at equal runtime |
+| **M7** Better circuits | Refactoring, resubstitution and choices, design space exploration, delay-aware restructuring, GPU-evaluated candidates | Beats Yosys/ABC on area or delay at equal runtime |
 | **M8** Huge designs | Partitioned, hierarchical and incremental synthesis | Multi-million-gate designs within stated memory bounds |
 
-M2 meets its goal with PicoRV32, a bank of multipliers and the biRISC-V core, except for one result: in sky130
-cells, the biRISC-V core is 60 % deeper than with Yosys and ABC. That has to be solved first.
+M2 is done: PicoRV32, a bank of multipliers and the biRISC-V core need less area than with Yosys and ABC, at
+equal or lower depth, for all targets in [performance.md](performance.md). Refactoring, resubstitution and choices
+were not needed for that, and move to M7.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 

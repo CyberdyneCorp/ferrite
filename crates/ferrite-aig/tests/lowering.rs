@@ -184,6 +184,49 @@ proptest! {
         });
     }
 
+    /// Each step has a condition, the value of it that counts, and a word. Some words are shared, some
+    /// conditions are late, and one step in the middle may be used elsewhere too.
+    #[test]
+    fn chains_of_choices(
+        steps in prop::collection::vec((0u32..8, any::<bool>(), 0usize..4, any::<bool>()), 1..14),
+        conditions in 0u64..256, words: [u64; 4], tap in 0usize..14,
+    ) {
+        let width = 7;
+        let words = words.map(|word| word & mask(width));
+        let late = |at: u32| conditions >> at & 1 & (conditions >> ((at + 1) % 8) | conditions >> 7);
+        let (mut want, mut tapped) = (words[0], 0);
+        for (number, &(at, wanted, word, slow)) in steps.iter().enumerate() {
+            let condition = if slow { late(at) } else { conditions >> at & 1 };
+            if condition == u64::from(wanted) {
+                want = words[word];
+            }
+            if number == tap {
+                tapped = want;
+            }
+        }
+        let inputs = [conditions, words[0], words[1], words[2], words[3]];
+        check(&[8, width, width, width, width], &inputs, want | tapped << width, |g, i| {
+            let (mut value, mut tapped) = (i[1], g.number(width, 0));
+            for (number, &(at, wanted, word, slow)) in steps.iter().enumerate() {
+                let mut condition = g.slice(i[0], at, 1);
+                if slow {
+                    let (next, last) = (g.slice(i[0], (at + 1) % 8, 1), g.slice(i[0], 7, 1));
+                    let either = g.or(next, last);
+                    condition = g.and(condition, either);
+                }
+                value = if wanted {
+                    g.mux(condition, i[1 + word], value)
+                } else {
+                    g.mux(condition, value, i[1 + word])
+                };
+                if number == tap {
+                    tapped = value;
+                }
+            }
+            g.concat(&[value, tapped])
+        });
+    }
+
     #[test]
     fn choices_between_sums(width in 1u32..20, a: u64, b: u64, c: u64, select: bool) {
         let m = mask(width);

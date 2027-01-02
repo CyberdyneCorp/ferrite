@@ -5,6 +5,7 @@
 
 mod arithmetic;
 mod balance;
+mod choices;
 mod graph;
 mod lower;
 mod network;
