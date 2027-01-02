@@ -2,7 +2,8 @@
 
 use ferrite_aig::{Aig, Lit, Network};
 
-use crate::netlist::{Cell, CellKind, Control, Net, Netlist, Primitive};
+use crate::flops::reset_in_logic;
+use crate::netlist::{AdderBit, Cell, CellKind, Control, Net, Netlist, Primitive};
 
 /// Changes flip-flops into what the FPGA has: 0 at power-on, one reset, and a synchronous reset that acts
 /// only with the enable. Optimization should come after it.
@@ -14,13 +15,10 @@ pub fn adapt_to_ice40(network: &Network) -> Network {
     for at in 0..network.flops.len() {
         let mut flop = network.flops[at].clone();
         let aig = &mut network.aig;
-        if let Some((active, value)) = flop.sync_reset {
+        if flop.async_reset.is_some() {
+            reset_in_logic(aig, &mut flop);
+        } else if let Some((active, _)) = flop.sync_reset {
             flop.enable = flop.enable.map(|enable| aig.or(enable, active));
-            if flop.async_reset.is_some() {
-                flop.sync_reset = None;
-                let kept = if value { !flop.data } else { flop.data };
-                flop.data = aig.and(!active, kept).flip(value);
-            }
         }
         network.flops[at] = flop;
     }
@@ -93,8 +91,8 @@ fn lut(inputs: &[Net], table: u64, output: Net) -> Primitive {
 
 /// One bit of a carry chain. The LUT has the inputs on the pins for which nextpnr puts both cells in one
 /// place.
-pub(crate) fn adder(inputs: [Net; 3], sum: Option<Net>, carry: Option<Net>) -> Vec<Primitive> {
-    let [a, b, c] = inputs;
+pub(crate) fn adder(bit: AdderBit) -> impl Iterator<Item = Primitive> {
+    let AdderBit { inputs: [a, b, c], sum, carry } = bit;
     let sum = sum.map(|sum| {
         // The first input is not in use.
         lut(&[Net::Constant(false), a, b, c], 0xC33C, sum)
@@ -106,7 +104,7 @@ pub(crate) fn adder(inputs: [Net; 3], sum: Option<Net>, carry: Option<Net>) -> V
         inputs: vec![("I0", vec![a]), ("I1", vec![b]), ("CI", vec![c])],
         outputs: vec![("CO", vec![carry])],
     });
-    sum.into_iter().chain(carry).collect()
+    sum.into_iter().chain(carry)
 }
 
 /// The name has a letter for the falling edge, the enable and the reset, in this order.

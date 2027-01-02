@@ -19,7 +19,7 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | Option | Meaning |
 | --- | --- |
 | `--top NAME` | Top module. Needed when several modules are not used by others |
-| `--lut K`, `--fpga NAME` or `--liberty FILE` | What to map to. One of them is required. FPGAs are `ice40` and `ice40up` |
+| `--lut K`, `--fpga NAME` or `--liberty FILE` | What to map to. One of them is required. FPGAs are `ice40`, `ice40up` and `ecp5` |
 | `--dont-use PATTERN` | Leaves out cells by name. `*` stands for any text. May be repeated |
 | `-o FILE` | Netlist. The ending `.json` or `.v` decides the format; LUTs and FPGAs need `.json` |
 | `--stats FILE` | Cell counts, area, depth and the time of each step, as JSON |
@@ -82,6 +82,20 @@ when the cells run out; the ones that save the most logic go first.
 The registers and the adder inside these cells are not used yet, so a multiply-accumulate unit has its sum in LUTs.
 A product also counts as one piece: if an operand depends on bits of the same product, Ferrite reports a loop.
 
+## ECP5 FPGAs
+
+`--fpga ecp5` uses LUTs with 4 and 5 inputs, carry chains and flip-flops. Memories become registers, and products
+LUTs, as there is no support for LUT memory, block RAM and multipliers yet.
+
+```sh
+ferrite synth cpu.v --top cpu --fpga ecp5 -o cpu.json
+nextpnr-ecp5 --25k --package CABGA256 --lpf pins.lpf --json cpu.json --textcfg cpu.config
+```
+
+These flip-flops have one value for both power-on and reset. If a synchronous reset gives another value than
+`initial`, it becomes logic. With an asynchronous reset that is not possible: the register starts with the value of the
+reset, and a warning says so.
+
 ## Terminal interface
 
 ```sh
@@ -95,7 +109,7 @@ what the edit changed. It takes the options of `ferrite synth` except `--lut`, `
 | Key | Meaning |
 | --- | --- |
 | `r` | Reads the sources again and synthesizes |
-| `t` | Next target: the library if there is one, then LUTs with 4, 6, 5 and 3 inputs, iCE40 and iCE40 UltraPlus |
+| `t` | Next target: the library if there is one, then LUTs with 4, 6, 5 and 3 inputs, iCE40, iCE40 UltraPlus and ECP5 |
 | `e` | Turns the search for equal logic on or off |
 | `w` | Writes the netlist of the last run to the file given with `-o` |
 | `↑` `↓` | Selects the run whose cells are shown |

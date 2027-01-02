@@ -1,6 +1,6 @@
 //! Chooses flip-flops from a library.
 
-use ferrite_aig::{Flop, Lit, Network};
+use ferrite_aig::{Aig, Flop, Lit, Network};
 use ferrite_liberty::{FlipFlop, Library};
 
 /// A flip-flop of the library for one of the design, and the signals that it needs.
@@ -32,10 +32,7 @@ pub fn adapt_flops(network: &mut Network, library: &Library) {
     for at in 0..network.flops.len() {
         let mut flop = network.flops[at].clone();
         let aig = &mut network.aig;
-        if let Some((active, value)) = flop.sync_reset.take() {
-            flop.data = if value { aig.or(active, flop.data) } else { aig.and(!active, flop.data) };
-            flop.enable = flop.enable.map(|enable| aig.or(enable, active));
-        }
+        reset_in_logic(aig, &mut flop);
         if let Some(enable) = flop.enable
             && choose_flop(library, &flop, 0.0).is_none()
         {
@@ -43,6 +40,14 @@ pub fn adapt_flops(network: &mut Network, library: &Library) {
             flop.enable = None;
         }
         network.flops[at] = flop;
+    }
+}
+
+/// Moves the synchronous reset of a flip-flop, if it has one, into the logic before it.
+pub(crate) fn reset_in_logic(aig: &mut Aig, flop: &mut Flop) {
+    if let Some((active, value)) = flop.sync_reset.take() {
+        flop.data = if value { aig.or(active, flop.data) } else { aig.and(!active, flop.data) };
+        flop.enable = flop.enable.map(|enable| aig.or(enable, active));
     }
 }
 

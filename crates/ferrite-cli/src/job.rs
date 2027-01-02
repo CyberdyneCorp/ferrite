@@ -55,6 +55,8 @@ pub(crate) enum Fpga {
     Ice40,
     /// Lattice iCE40 UltraPlus, with multipliers.
     Ice40up,
+    /// Lattice ECP5.
+    Ecp5,
 }
 
 /// What to map to.
@@ -132,6 +134,7 @@ impl Job {
             (Target::Luts(size), _) => ferrite_synth::Target::Luts(size),
             (Target::Fpga(Fpga::Ice40), _) => ferrite_synth::Target::Ice40,
             (Target::Fpga(Fpga::Ice40up), _) => ferrite_synth::Target::Ice40Up,
+            (Target::Fpga(Fpga::Ecp5), _) => ferrite_synth::Target::Ecp5,
             (Target::Cells, None) => return Err("there is no Liberty file".into()),
             (Target::Cells, Some(path)) => {
                 library = self.read_library(path)?;
@@ -154,7 +157,7 @@ impl Job {
         let result = result.map_err(|error| error.to_string())?;
         if result.lost_initial_values > 0 {
             (clock.report)(Event::Message(format!(
-                "warning: {} register bits have an initial value, which library cells cannot keep\n",
+                "warning: {} register bits have an initial value, which the cells cannot keep\n",
                 result.lost_initial_values
             )));
         }

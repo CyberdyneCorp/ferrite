@@ -43,13 +43,14 @@ picorv32: external
     cargo build --release
     python3 tools/equiv.py target/external/picorv32.v --lut 4 6 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*'
 
-# Places and routes PicoRV32 and a memory on an iCE40 with nextpnr, and compares the clock with that of Yosys.
+# Places and routes PicoRV32 and a memory on an iCE40 and an ECP5 with nextpnr, and compares the clock with that of Yosys.
 place: external
     cargo build --release
     python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial
     python3 tools/place.py tools/fpga/ram.v --top ram
     python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial --device up5k
     python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial --device up5k --define FAST_MUL
+    python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial --device ecp5
 
 # Compares time and results with Yosys.
 bench: external

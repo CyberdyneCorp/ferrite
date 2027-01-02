@@ -84,6 +84,18 @@ Yosys runs as `synth_ice40 -device u -dsp`:
 
 With multiplication, the clocks are equal within the spread, and Ferrite needs 14 % more cells.
 
+And on an ECP5 25F of the slowest speed grade, with `synth_ecp5`:
+
+| | LUTs | Clock | Slowest and fastest |
+| --- | --- | --- | --- |
+| Ferrite | 3270 | 97.2 MHz | 91.8 to 101.2 |
+| Yosys, with `-nobram -nolutram` | 3635 | 95.0 MHz | 92.8 to 100.6 |
+| Yosys, with registers in LUT memory | 1969 | 98.3 MHz | 96.8 to 103.8 |
+
+Ferrite does not use memories of this FPGA yet. Without them it needs 10 % fewer LUTs than Yosys at an equal
+clock. LUTs count those in carry cells. LUTs with 5 inputs, which consist of two, make logic without adders about
+9 % faster than with 4 alone.
+
 ## Registers and rewriting
 
 Removing registers with one value took PicoRV32 from 86 651 to 82 439 µm², and rewriting to 81 830 µm².

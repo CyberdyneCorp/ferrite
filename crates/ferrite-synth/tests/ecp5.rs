@@ -1,0 +1,101 @@
+//! Netlists for ECP5 FPGAs.
+
+#![allow(clippy::expect_used, reason = "a failure is the result of the test")]
+
+use std::collections::BTreeMap;
+
+use ferrite_synth::{
+    CellKind, Net, Options, Primitive, Settings, Synthesized, Target, compile, count_cells,
+    synthesize,
+};
+
+fn map(source: &str) -> Synthesized {
+    let files = vec![("test.v".to_owned(), source.to_owned())];
+    let compiled = compile(files, &Options { top: None, defines: &[], include: &|_| None });
+    let module = compiled.module.expect("the source has no errors");
+    synthesize(module, Settings::new(Target::Ecp5), &mut |_| {}).expect("the design is valid")
+}
+
+fn cells(source: &str) -> BTreeMap<String, usize> {
+    count_cells(&map(source).netlist)
+}
+
+fn primitives<'a>(result: &'a Synthesized, kind: &str) -> Vec<&'a Primitive> {
+    let cells = result.netlist.cells.iter().filter_map(|cell| match &cell.kind {
+        CellKind::Primitive(cell) => Some(cell),
+        _ => None,
+    });
+    cells.filter(|cell| cell.kind == kind).collect()
+}
+
+fn parameter<'a>(cell: &'a Primitive, name: &str) -> &'a str {
+    &cell.parameters.iter().find(|(other, _)| *other == name).expect("the parameter is there").1
+}
+
+#[test]
+fn carry_cells_have_two_bits() {
+    let source = "module top(input [15:0] a, b, output [15:0] y); assign y = a + b; endmodule";
+    assert_eq!(cells(source), BTreeMap::from([("CCU2C".to_owned(), 8)]));
+}
+
+/// A carry cell takes its carry only from another one, so other logic needs a bit to enter.
+#[test]
+fn carries_enter_through_a_bit() {
+    let source =
+        "module top(input [6:0] a, b, input c, output [6:0] y); assign y = a + b + c; endmodule";
+    let result = map(source);
+    let cells = primitives(&result, "CCU2C");
+    assert_eq!(cells.len(), 4);
+    let input = |cell: &Primitive, pin: &str| {
+        cell.inputs.iter().find(|(name, _)| *name == pin).expect("the pin is there").1[0]
+    };
+    let first = cells.iter().filter(|cell| input(cell, "CIN") == Net::Constant(false));
+    assert_eq!(
+        first.map(|cell| input(cell, "A0") == input(cell, "B0")).collect::<Vec<_>>(),
+        [true]
+    );
+}
+
+/// Two LUTs and a switch.
+#[test]
+fn functions_of_five_inputs() {
+    let source = "module top(input [4:0] a, output y); assign y = ^a; endmodule";
+    assert_eq!(cells(source), BTreeMap::from([("LUT4".to_owned(), 2), ("PFUMX".to_owned(), 1)]));
+}
+
+#[test]
+fn controls_of_flip_flops() {
+    let source = "module top(input clk, rst, en, input [3:0] d, output reg [3:0] q);
+                  always @(negedge clk or negedge rst) if (!rst) q <= 15; else if (!en) q <= d; endmodule";
+    let result = map(source);
+    let flops = primitives(&result, "TRELLIS_FF");
+    let expected = [
+        ("CLKMUX", "INV"),
+        ("CEMUX", "INV"),
+        ("LSRMUX", "INV"),
+        ("REGSET", "SET"),
+        ("SRMODE", "ASYNC"),
+    ];
+    for (name, value) in expected {
+        assert_eq!(parameter(flops[0], name), value, "{name}");
+    }
+    assert_eq!(result.netlist.cells.len(), 4);
+}
+
+/// A flip-flop has one value for power-on and reset. A synchronous reset to another value is logic.
+#[test]
+fn values_at_power_on() {
+    let source = |edge: &str| {
+        format!(
+            "module top(input clk, rst, d, output reg q); initial q = 1;
+             always @(posedge clk{edge}) if (rst) q <= 0; else q <= d; endmodule"
+        )
+    };
+    let result = map(&source(""));
+    assert_eq!(result.lost_initial_values, 0);
+    assert_eq!(parameter(primitives(&result, "TRELLIS_FF")[0], "REGSET"), "SET");
+    assert_eq!(primitives(&result, "LUT4").len(), 1);
+    let result = map(&source(" or posedge rst"));
+    assert_eq!(result.lost_initial_values, 1);
+    assert_eq!(parameter(primitives(&result, "TRELLIS_FF")[0], "REGSET"), "RESET");
+}

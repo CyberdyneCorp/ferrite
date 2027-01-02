@@ -3,36 +3,61 @@
 use ferrite_aig::{Adder, Aig, Block, Lit, Network, Passage};
 use ferrite_ir::Direction;
 
-use crate::ice40;
-use crate::netlist::{Cell, CellKind, Control, Net, Netlist, NetlistPort, Primitive};
+use crate::netlist::{AdderBit, Cell, CellKind, Control, Net, Netlist, NetlistPort, Primitive};
+use crate::{ecp5, ice40};
 use ferrite_cut::{Cut, CutSet};
 
 /// Rounds that choose by shared area, and then by what each node really adds.
 const FLOW_ROUNDS: usize = 3;
 const EXACT_ROUNDS: usize = 3;
 
-/// Time through a LUT and the wire to it, and through one bit of a carry chain, which has no such wire.
+/// Time through a LUT and the wire to it. One bit of a carry chain has no such wire, and neither has the switch
+/// that joins two LUTs of an ECP5.
 const LUT_DELAY: u32 = 8;
 const CARRY_DELAY: u32 = 1;
+const SWITCH_DELAY: u32 = 1;
 
 /// Maps a design to LUTs of up to `inputs` inputs, from 2 to 6, and flip-flops.
 #[must_use]
 pub fn map_luts(network: &Network, inputs: usize, max_cuts: usize) -> Netlist {
-    map(network, inputs, max_cuts, false)
+    map(network, inputs, max_cuts, Cells::Generic)
 }
 
 /// Maps a design to the cells of iCE40 FPGAs, after [`adapt_to_ice40`](crate::adapt_to_ice40).
 #[must_use]
 pub fn map_ice40(network: &Network, max_cuts: usize) -> Netlist {
-    let mut netlist = map(network, 4, max_cuts, true);
+    let mut netlist = map(network, 4, max_cuts, Cells::Ice40);
     ice40::name_cells(&mut netlist);
     netlist
 }
 
-fn map(network: &Network, inputs: usize, max_cuts: usize, active_high: bool) -> Netlist {
+/// Maps a design to the cells of ECP5 FPGAs, after [`adapt_to_ecp5`](crate::adapt_to_ecp5).
+#[must_use]
+pub fn map_ecp5(network: &Network, max_cuts: usize) -> Netlist {
+    let mut netlist = map(network, ecp5::LUT_INPUTS, max_cuts, Cells::Ecp5);
+    ecp5::name_cells(&mut netlist);
+    netlist
+}
+
+/// What LUTs, adders and flip-flops become.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cells {
+    Generic,
+    Ice40,
+    Ecp5,
+}
+
+impl Cells {
+    /// Whether a LUT with some inputs consists of two.
+    fn is_double(self, inputs: usize) -> bool {
+        self == Self::Ecp5 && inputs > 4
+    }
+}
+
+fn map(network: &Network, inputs: usize, max_cuts: usize, cells: Cells) -> Netlist {
     let fanouts = count_fanouts(network);
     let cuts = CutSet::new(&network.aig, inputs, max_cuts, &fanouts);
-    let mut mapper = Mapper::new(network, &cuts, &fanouts);
+    let mut mapper = Mapper::new(network, &cuts, &fanouts, cells);
     mapper.choose_by_flow(true);
     for _ in 0..FLOW_ROUNDS {
         mapper.update_cover();
@@ -43,7 +68,7 @@ fn map(network: &Network, inputs: usize, max_cuts: usize, active_high: bool) -> 
         mapper.choose_exactly();
         mapper.update_cover();
     }
-    Writer::new(network, &mapper, active_high).write()
+    Writer::new(network, &mapper).write()
 }
 
 /// Number of uses of each node.
@@ -82,6 +107,7 @@ struct Mapper<'a> {
     network: &'a Network,
     aig: &'a Aig,
     cuts: &'a CutSet,
+    cells: Cells,
     /// The chosen cut of each node, by its number among the cuts of the node.
     choice: Vec<u32>,
     arrival: Vec<u32>,
@@ -94,12 +120,13 @@ struct Mapper<'a> {
 }
 
 impl<'a> Mapper<'a> {
-    fn new(network: &'a Network, cuts: &'a CutSet, fanouts: &[u32]) -> Self {
+    fn new(network: &'a Network, cuts: &'a CutSet, fanouts: &[u32], cells: Cells) -> Self {
         let count = network.aig.len();
         Self {
             network,
             aig: &network.aig,
             cuts,
+            cells,
             choice: vec![0; count],
             arrival: block_arrivals(network),
             required: vec![u32::MAX; count],
@@ -119,7 +146,16 @@ impl<'a> Mapper<'a> {
     }
 
     fn arrival_of(&self, cut: &Cut) -> u32 {
-        cut.leaves().iter().map(|&leaf| self.arrival[leaf as usize]).max().unwrap_or(0) + LUT_DELAY
+        cut.leaves().iter().map(|&leaf| self.arrival[leaf as usize]).max().unwrap_or(0)
+            + self.delay_of(cut)
+    }
+
+    fn delay_of(&self, cut: &Cut) -> u32 {
+        LUT_DELAY + if self.cells.is_double(cut.leaves().len()) { SWITCH_DELAY } else { 0 }
+    }
+
+    fn area_of(&self, cut: &Cut) -> u32 {
+        1 + u32::from(self.cells.is_double(cut.leaves().len()))
     }
 
     /// Updates when the outputs of an adder or a passage are ready, at the first of them. Other nodes stay as
@@ -172,7 +208,7 @@ impl<'a> Mapper<'a> {
             for (number, cut) in self.cuts.of(node).iter().enumerate() {
                 let arrival = self.arrival_of(cut);
                 let leaves = cut.leaves().iter().map(|&leaf| self.flow[leaf as usize]);
-                let flow = 1.0 + leaves.sum::<f32>();
+                let flow = self.area_of(cut) as f32 + leaves.sum::<f32>();
                 let better = if fastest {
                     (arrival, flow) < (best.0, best.1)
                 } else {
@@ -208,8 +244,9 @@ impl<'a> Mapper<'a> {
                     self.require_passage(passage);
                 }
             } else if self.uses[at] > 0 {
-                let before = self.required[at].saturating_sub(LUT_DELAY);
-                for &leaf in self.cut(node).leaves() {
+                let cut = self.cut(node);
+                let before = self.required[at].saturating_sub(self.delay_of(cut));
+                for &leaf in cut.leaves() {
                     self.uses[leaf as usize] += 1;
                     let required = &mut self.required[leaf as usize];
                     *required = (*required).min(before);
@@ -252,15 +289,16 @@ impl<'a> Mapper<'a> {
         }
     }
 
-    /// Adds the uses of a cut. Returns the number of LUTs that this brings into the cover.
+    /// Adds the uses of a cut. Returns the area that this brings into the cover.
     fn occupy(&mut self, cut: &Cut, stack: &mut Vec<u32>) -> u32 {
-        let mut area = 1;
+        let mut area = self.area_of(cut);
         stack.extend_from_slice(cut.leaves());
         while let Some(node) = stack.pop() {
             self.uses[node as usize] += 1;
             if self.uses[node as usize] == 1 && self.aig.fanins(node).is_some() {
-                area += 1;
-                stack.extend_from_slice(self.cut(node).leaves());
+                let cut = self.cut(node);
+                area += self.area_of(cut);
+                stack.extend_from_slice(cut.leaves());
             }
         }
         area
@@ -283,17 +321,20 @@ struct Writer<'a> {
     mapper: &'a Mapper<'a>,
     /// The wire of each node, and of its inverse.
     nets: Vec<[Option<Net>; 2]>,
-    /// Whether enables and resets of flip-flops must act while they are high.
-    active_high: bool,
     out: Netlist,
 }
 
 impl<'a> Writer<'a> {
-    fn new(network: &'a Network, mapper: &'a Mapper<'a>, active_high: bool) -> Self {
+    fn new(network: &'a Network, mapper: &'a Mapper<'a>) -> Self {
         let mut nets = vec![[None; 2]; network.aig.len()];
         nets[0] = [Some(Net::Constant(false)), Some(Net::Constant(true))];
         let out = Netlist { name: network.name.clone(), ..Netlist::default() };
-        Self { network, mapper, nets, active_high, out }
+        Self { network, mapper, nets, out }
+    }
+
+    /// Whether enables and resets of flip-flops must act while they are high.
+    fn active_high(&self) -> bool {
+        self.mapper.cells == Cells::Ice40
     }
 
     fn write(mut self) -> Netlist {
@@ -329,7 +370,8 @@ impl<'a> Writer<'a> {
             // Flip-flops take both edges of the clock, and may take both polarities of the others.
             wanted[flop.clock.node() as usize][0] = true;
             for lit in flop.controls() {
-                wanted[lit.node() as usize][usize::from(lit.inverted() && self.active_high)] = true;
+                wanted[lit.node() as usize][usize::from(lit.inverted() && self.active_high())] =
+                    true;
             }
         }
         for node in self.mapper.nodes() {
@@ -388,21 +430,31 @@ impl<'a> Writer<'a> {
     }
 
     fn control(&self, lit: Lit) -> Control {
-        if lit.node() == 0 || self.active_high {
+        if lit.node() == 0 || self.active_high() {
             return Control { net: self.net(lit), high: true };
         }
         Control { net: self.net(lit.positive()), high: !lit.inverted() }
     }
 
     fn add_adders(&mut self) {
+        let mut bits = Vec::new();
         for adder in self.network.aig.adders() {
             let inputs = adder.inputs.map(|lit| self.net(lit));
             let [sum, carry] = [adder.sum, adder.carry()].map(|node| {
                 (self.mapper.uses[node as usize] > 0).then(|| self.net(Lit::new(node)))
             });
-            for primitive in ice40::adder(inputs, sum, carry) {
-                self.push("add", CellKind::Primitive(primitive));
+            if sum.is_some() || carry.is_some() {
+                bits.push(AdderBit { inputs, sum, carry });
             }
+        }
+        if self.mapper.cells == Cells::Ecp5 {
+            let carries = self.network.aig.adders().iter().map(Adder::carry);
+            assert!(carries.into_iter().all(|node| self.mapper.uses[node as usize] <= 1));
+            ecp5::add_chains(&mut self.out, &bits);
+            return;
+        }
+        for primitive in bits.into_iter().flat_map(ice40::adder) {
+            self.push("add", CellKind::Primitive(primitive));
         }
     }
 
