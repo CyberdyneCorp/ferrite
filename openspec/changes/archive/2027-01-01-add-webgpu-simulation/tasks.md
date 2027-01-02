@@ -6,7 +6,7 @@
 ## 2. WebGPU
 
 - [x] 2.1 `ferrite-gpu`: choice of the adapter, batches with reused buffers, errors as values
-- [ ] 2.2 Property test: signatures equal those of the CPU, on `llvmpipe` in CI and on real devices locally (passes locally on all devices; open until CI ran)
+- [x] 2.2 Property test: signatures equal those of the CPU, on `llvmpipe` in CI and on real devices locally
 - [x] 2.3 Graphs with one node, with levels of more than 65 535 nodes, and too large for the device
 
 ## 3. Sweeping

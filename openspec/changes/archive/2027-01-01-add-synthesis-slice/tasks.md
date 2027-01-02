@@ -1,7 +1,7 @@
 ## 1. Workspace
 
 - [x] 1.1 Cargo workspace, lints, `justfile`, rustfmt and clippy configuration
-- [ ] 1.2 CI: format, lint, tests, minimum Rust version, `openspec validate --all --strict`
+- [x] 1.2 CI: format, lint, tests, minimum Rust version, `openspec validate --all --strict`
 - [x] 1.3 `ferrite-base`: source files, spans, diagnostics
 
 ## 2. Core, tested with hand-built netlists
@@ -16,7 +16,7 @@
 - [x] 3.1 Cut engine with truth tables
 - [x] 3.2 LUT mapper: depth, then area recovery
 - [x] 3.3 JSON writer
-- [ ] 3.4 Equivalence script with Yosys, run in CI, with a deliberately broken netlist that must fail
+- [x] 3.4 Equivalence script with Yosys, run in CI, with a deliberately broken netlist that must fail
 
 ## 4. Verilog frontend
 
@@ -47,5 +47,5 @@
 ## 7. WebAssembly
 
 - [x] 7.1 `ferrite-synth`: the flow as a library without files, clocks and threads
-- [ ] 7.2 Build for `wasm32-unknown-unknown` in CI
+- [x] 7.2 Build for `wasm32-unknown-unknown` in CI
 - [x] 7.3 Measure the speed of WebAssembly against the native build
