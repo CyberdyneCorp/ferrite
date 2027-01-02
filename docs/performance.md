@@ -219,6 +219,30 @@ netlist meets the slowest corner.
 biRISC-V was only taken to the clock trees, for 12 ns. There the longest path between registers takes 11.2 ns with Ferrite and
 14.3 ns with Yosys, and the cells 527 064 and 564 848 µm².
 
+### With clock gates
+
+Before placement, `--clock-gates` makes the netlists smaller and slightly faster. Yosys has the pass `clockgate`, here also
+with groups of at least 4:
+
+| Cells | Ferrite | with gates | Yosys | with gates |
+| --- | --- | --- | --- | --- |
+| PicoRV32 | 78 056 µm² | **64 228 µm²** | 78 995 µm² | 66 538 µm² |
+| biRISC-V | 444 169 µm² | **400 744 µm²** | 456 703 µm² | 405 200 µm² |
+
+Ferrite's netlists are those for layout here. LibreLane's own synthesis has no clock gates, so its layouts can only be compared with
+those of Ferrite without them. PicoRV32 at 5 ns:
+
+| | Without | With gates |
+| --- | --- | --- |
+| Cells | 97 208 µm² | 86 776 µm² |
+| Shortest period between registers | 4.47 ns | 4.47 ns |
+| Shortest period with inputs and outputs | 5.21 ns | 4.93 ns |
+| Power, estimated | 48.3 mW | 9.6 mW |
+
+The estimate of the power rests on OpenSTA's assumptions about how often signals change, not on a program. In a simulation of a loop
+of sums, shifts and stores, 20 % of the clock edges reach the registers. At 20 ns, the layout with gates has no violation in
+any of the nine corners. At 5 ns, the slowest corner still fails, and inputs change too early there.
+
 ## What this does not show
 
 - **Smaller is not better in every way.** In PicoRV32, Ferrite uses more and smaller cells than Yosys, as

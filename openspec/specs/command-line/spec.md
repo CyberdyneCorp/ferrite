@@ -81,3 +81,10 @@ The option `--fpga` SHALL take `ice40` for iCE40 HX and LP, `ice40up` for iCE40 
 #### Scenario: Netlist for layout
 - **WHEN** a design is mapped with `--for-layout`
 - **THEN** no signal other than a clock SHALL drive more than 10 cells
+
+### Requirement: Option for clock gates
+`ferrite synth` SHALL accept `--clock-gates` for library cells, and `--clock-gates=N` with the smallest number of registers for a gate. Without a number it SHALL be 4.
+
+#### Scenario: No number
+- **WHEN** the user gives `--clock-gates`
+- **THEN** groups of 4 or more registers SHALL get a clock gate

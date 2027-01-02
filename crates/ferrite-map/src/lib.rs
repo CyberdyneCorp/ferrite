@@ -5,6 +5,7 @@
 
 mod block_ram;
 mod cells;
+mod clock_gates;
 mod ecp5;
 mod ecp5_lut_ram;
 mod ecp5_ram;
@@ -19,6 +20,7 @@ mod netlist;
 
 pub use block_ram::{BlockRam, use_block_ram};
 pub use cells::{MapError, map_cells};
+pub use clock_gates::add_clock_gates;
 pub use ecp5::adapt_to_ecp5;
 pub use ecp5_lut_ram::use_lut_memory;
 pub use flops::adapt_flops;

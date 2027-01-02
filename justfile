@@ -34,6 +34,7 @@ equivalence:
     python3 tools/test_equiv.py
     python3 tools/equiv.py
     python3 tools/equiv.py --sabotage --lut 4
+    python3 tools/equiv.py --lut --fpga --clock-gates 1
 
 # Downloads PicoRV32 and the sky130 library to target/external, and checks their checksums.
 external:

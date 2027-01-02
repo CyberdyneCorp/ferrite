@@ -51,6 +51,12 @@ impl<'a> Families<'a> {
             let key = ((&flop.clock, flop.falling, &flop.data), &flop.outputs, controls);
             families.add(&mut flops, key, member);
         }
+        let mut clock_gates = FxHashMap::default();
+        for gate in &library.clock_gates {
+            let Some((name, timing)) = library.timing.get_key_value(&gate.name) else { continue };
+            let member = Member { name, timing, area: gate.area };
+            families.add(&mut clock_gates, (&gate.clock, &gate.enable, &gate.output), member);
+        }
         for list in &mut families.lists {
             list.sort_by(|a, b| a.area.total_cmp(&b.area).then(a.name.cmp(b.name)));
         }

@@ -24,7 +24,7 @@ pub use ferrite_base::{Diagnostic, Diagnostics, Severity, SourceMap};
 pub use ferrite_export::{VerilogError, write_json, write_verilog};
 pub use ferrite_ir::Module;
 pub use ferrite_liberty::{LibertyError, Library};
-pub use ferrite_map::{Cell, CellKind, Net, Netlist, Primitive};
+pub use ferrite_map::{Cell, CellKind, MapError, Net, Netlist, Primitive};
 pub use ferrite_sim::{CpuSimulator, LevelGraph, MAX_BATCHES, Signature, Simulator};
 pub use ferrite_timing::{Conditions, Improvement, Report as TimingReport, Step as TimingStep};
 pub use ferrite_verilog::{Compiled, Options, compile};
@@ -32,7 +32,7 @@ pub use ferrite_verilog::{Compiled, Options, compile};
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{
-    BlockRam, MapError, Multiplier, adapt_flops, adapt_to_ecp5, adapt_to_ice40, map_cells,
+    BlockRam, Multiplier, adapt_flops, adapt_to_ecp5, adapt_to_ice40, add_clock_gates, map_cells,
     map_ecp5, map_ice40, map_luts, separate_outputs, tie_constants, use_block_ram, use_lut_memory,
     use_multipliers,
 };
@@ -89,6 +89,9 @@ pub struct Settings<'a> {
     /// How many cells one signal may drive. `None` for [`LAYOUT_FANOUT`] in netlists for layout, and for any number in
     /// others.
     pub max_fanout: Option<usize>,
+    /// Stops the clock of flip-flops that share an enable, if there are at least this many. `None` for never. Only for
+    /// library cells.
+    pub clock_gates: Option<usize>,
     /// Whether tools for placement and routing read the netlist: each output then has a cell of its own, and
     /// constants come from cells. Only for library cells.
     pub for_layout: bool,
@@ -118,6 +121,7 @@ impl<'a> Settings<'a> {
             output_load: None,
             period: None,
             max_fanout: None,
+            clock_gates: None,
             for_layout: false,
         }
     }
@@ -227,7 +231,8 @@ pub fn synthesize(
     settings: Settings<'_>,
     done: &mut dyn FnMut(Stage),
 ) -> Result<Synthesized, SynthError> {
-    let Settings { target, sweep, output_load, period, max_fanout, for_layout } = settings;
+    let Settings { target, sweep, output_load, period, max_fanout, clock_gates, for_layout } =
+        settings;
     if let Target::Luts(size) = target
         && !(3..=6).contains(&size)
     {
@@ -253,7 +258,7 @@ pub fn synthesize(
         Target::Luts(_) => {}
         Target::Ecp5 => lost_initial_values = adapt_to_ecp5(&mut network),
         Target::Ice40 | Target::Ice40Up => network = adapt_to_ice40(&network),
-        Target::Cells(library) => adapt_flops(&mut network, library),
+        Target::Cells(library) => adapt_to_cells(&mut network, library, clock_gates)?,
     }
     done(Stage::Lower);
     let report = match sweep {
@@ -305,6 +310,19 @@ pub fn synthesize(
         lost_initial_values,
         sweep: report,
     })
+}
+
+/// Gives flip-flops the form that a library has, with clock gates if they are asked for.
+fn adapt_to_cells(
+    network: &mut Network,
+    library: &Library,
+    clock_gates: Option<usize>,
+) -> Result<(), SynthError> {
+    if let Some(smallest) = clock_gates {
+        add_clock_gates(network, library, smallest).map_err(SynthError::Map)?;
+    }
+    adapt_flops(network, library);
+    Ok(())
 }
 
 /// The forms of logic that give the smallest result. Measured with memories of 8 to 256 words, with

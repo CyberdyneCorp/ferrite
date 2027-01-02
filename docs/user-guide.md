@@ -26,6 +26,7 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | `--output-load PF` | Load of each output in picofarads, for the longest path. Default: four small inverters |
 | `--period NS` | Clock period that is enough, in nanoseconds. Default: as short as possible |
 | `--max-fanout N` | Cells that one signal may drive, except a clock. Default: 10 with `--for-layout`, else any number |
+| `--clock-gates[=N]` | [Stop the clock](#clock-gates) of registers that share an enable, if there are at least N. Default: 4 |
 | `--for-layout` | For placement and routing: no `assign` and no constants, but buffers and cells for them |
 | `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
 | `--no-sweep` | Does not look for equal logic. Faster, but the result is usually larger |
@@ -58,6 +59,15 @@ If a longer period is enough, `--period 5` saves area. Ferrite warns if it canno
 
 `--stats` lists every cell on the longest path. This is an estimate before placement, with the wire load of the library.
 All flip-flops count as if they used the same clock edge. Clocks get no buffers, as their trees come after placement.
+
+## Clock gates
+
+With `--clock-gates`, registers such as `if (write) data <= d;` get no multiplexer for `write`. Instead a cell of the library
+stops their clock while `write` is 0. This saves area and power: 18 % of the area of PicoRV32 in sky130. All registers with the same
+clock and enable share a cell. The library must mark it as `clock_gating_integrated_cell : "latch_posedge"`.
+
+Without the option, clocks reach all registers directly. Keep it so if an FPGA prototype or a tool for production tests reads the
+netlist, as Ferrite does not use cells with an input for tests.
 
 ## Layout with LibreLane
 

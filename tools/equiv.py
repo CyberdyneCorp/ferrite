@@ -26,6 +26,9 @@ that is written at the same moment counts as unknown, unless the source allows i
 A read whose address comes from a register is different: the output of the block RAM, or what was written last, must
 always equal the element with that address. The proof starts from states in which this holds, and shows that it
 holds again after a clock.
+
+A clock gate passes the clock if its enable was 1 before the edge. So a flip-flop behind it is taken as one with the clock
+of the gate that stores its own value while the enable is 0. Nothing else may read the output of a gate.
 """
 
 import argparse
@@ -153,20 +156,24 @@ class Constant(int):
 class Design:
     """A design of simple gates, each bit with its value and whether it is unknown."""
 
-    def __init__(self, module, aig):
+    def __init__(self, module, aig, clock_gates=None):
         self.module, self.aig = module, aig
         self.bits = {"0": (0, 0), "1": (1, 0), "x": (0, 1), "z": (0, 1)}
         self.drivers = {}
-        self.flops = []
+        self.flops, gates = [], {}
         for cell in module["cells"].values():
             pins = {name: bits[0] for name, bits in cell["connections"].items() if bits}
             kind = FLOP.match(cell["type"])
             if kind:
                 self.flops.append((kind.groups(), pins))
+            elif cell["type"] in (clock_gates or {}):
+                clock, enable, output = (pins[pin] for pin in clock_gates[cell["type"]])
+                gates[output] = clock, enable
             elif "Y" not in pins:
                 raise Mismatch(f"unexpected cell {cell['type']}")
             else:
                 self.drivers[pins["Y"]] = (cell["type"], pins)
+        self.add_enables(gates)
         self.states = {pins["Q"]: pins for _, pins in self.flops}
         self.names = {}
         for name, net in module["netnames"].items():
@@ -181,6 +188,18 @@ class Design:
             values = net.get("attributes", {}).get("init", "")
             self.start.update({bit: int(value) for bit, value in zip(net["bits"], values[::-1])
                                if value in "01"})
+
+    def add_enables(self, gates):
+        """Connects flip-flops behind clock gates to the clock itself. They keep their values without the enable."""
+        for (edge, *_), pins in self.flops:
+            if pins["C"] not in gates:
+                continue
+            if edge != "P":
+                raise Mismatch("a flip-flop behind a clock gate stores with the falling edge")
+            pins["C"], enable = gates[pins["C"]]
+            data = "enabled", pins["Q"]
+            self.drivers[data] = "$_MUX_", {"A": pins["Q"], "B": pins["D"], "S": enable, "Y": data}
+            pins["D"] = data
 
     def add_short_names(self):
         """Yosys puts the blocks of `else if` into one more block, `genblk1`, which the standard does
@@ -877,10 +896,32 @@ def pair_up(gold, gate, aig, free, keeps_start, memories):
     return pairs, len(shared) + len(held)
 
 
-def sabotage(path):
-    """Changes one cell that matters: a block RAM reads elsewhere, or an output is inverted."""
+@functools.cache
+def clock_gates_of(liberty):
+    """The names of the clock, the enable and the output of each clock gate in a library."""
+    found = {}
+    for cell in re.split(r"^\s*cell\s*\(", liberty.read_text(), flags=re.M)[1:]:
+        if not re.search(r'clock_gating_integrated_cell\s*:\s*"latch_posedge"', cell):
+            continue
+        pins = {}
+        for pin in re.split(r"\bpin\s*\(", cell)[1:]:
+            role = re.search(r'clock_gate_(clock|enable|out)_pin\s*:\s*"?true', pin)
+            if role:
+                pins[role[1]] = re.match(r'\s*"?(\w+)', pin)[1]
+        found[re.match(r'\s*"?(\w+)', cell)[1]] = pins["clock"], pins["enable"], pins["out"]
+    return found
+
+
+def sabotage(path, clock_gates=None):
+    """Changes one cell that matters: a clock is never stopped, a block RAM reads elsewhere, or an output is
+    inverted."""
     netlist = json.loads(path.read_text())
     (module,) = netlist["modules"].values()
+    for cell in module["cells"].values():
+        if cell["type"] in (clock_gates or {}):
+            cell["connections"][clock_gates[cell["type"]][1]] = ["1"]
+            path.write_text(json.dumps(netlist))
+            return
     for cell in module["cells"].values():
         pins = cell["connections"]
         if cell["type"] == "DP16KD":
@@ -1073,6 +1114,12 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
     timeout = options.timeout
     liberty = target if isinstance(target, pathlib.Path) else None
     library = f"read_liberty -ignore_miss_func {liberty}; " if liberty else ""
+    clock_gates, declared = clock_gates_of(liberty) if liberty else {}, folder / "clock_gates.v"
+    if clock_gates:
+        # Yosys leaves them out, as it does not know what they do. They stay as cells, and `Design` takes care of them.
+        declared.write_text("".join(f"module {name}(input {clock}, {enable}, output {output}); endmodule\n"
+                                    for name, (clock, enable, output) in clock_gates.items()))
+        library += f"read_verilog -lib {declared}; "
     if target in FPGAS:
         library = FPGAS[target] + "; "
     reader = "read_verilog" if netlist.suffix == ".v" else "read_json"
@@ -1080,7 +1127,8 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
         # Icarus Verilog must accept the netlist too, with the cells as Yosys understands them.
         models = folder / "models.v"
         run(["yosys", "-q", "-p", f"{library}write_verilog {models}"], timeout)
-        run(["iverilog", "-g2005", "-t", "null", "-s", top, netlist, models], timeout)
+        run(["iverilog", "-g2005", "-t", "null", "-s", top, netlist, models,
+             *([declared] if clock_gates else [])], timeout)
     rams = block_rams(netlist), lut_rams(netlist)
     processes, renamed = folder / "source.il", folder / "source.v"
     renamed.write_text(re.sub(r"\bfull_case\b", FULL_CASE, design.read_text(errors="replace")))
@@ -1099,7 +1147,7 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
     may_collide = not ANY_ON_COLLISION.search(design.read_text(errors="replace"))
     while True:
         equal, wrong, detail = compare(source, mapped, folder, promised, free, not liberty,
-                                       (*rams, may_collide), options)
+                                       (*rams, may_collide), clock_gates, options)
         # A register that leaves its value is no constant, but may still not matter.
         changing = {name for name in wrong if isinstance(name, Constant)}
         if equal is not False or not changing:
@@ -1117,10 +1165,10 @@ def differ_at_random(aig, pairs, holds):
             if ((value(a[0]) ^ value(b[0])) | value(b[1])) & ~value(a[1]) & value(holds)]
 
 
-def compare(source, mapped, folder, promised, free, keeps_start, rams, options):
+def compare(source, mapped, folder, promised, free, keeps_start, rams, clock_gates, options):
     """Returns whether the designs are equal, what differs, and a text about it."""
     aig = Aig()
-    gold, gate = Design(source, aig), Design(mapped, aig)
+    gold, gate = Design(source, aig), Design(mapped, aig, clock_gates)
     pairs, registers = pair_up(gold, gate, aig, free, keeps_start,
                                Memories(gold, gate, rams[0], rams[1], aig, rams[2]))
     holds = promises_hold(gold, aig) if promised else 1
@@ -1202,11 +1250,13 @@ def check(job):
             wanted += ["--dont-use", pattern]
         if liberty and options.for_layout:
             wanted.append("--for-layout")
+        if liberty and options.clock_gates:
+            wanted.append(f"--clock-gates={options.clock_gates}")
         try:
             run([options.ferrite, "synth", "-q", "-I", includes, design, "--top", top, "-o", netlist, *wanted],
                 options.timeout)
             if options.sabotage:
-                sabotage(netlist)
+                sabotage(netlist, clock_gates_of(liberty) if liberty else {})
             equal, detail = prove(design, includes, top, netlist, target, folder, promised,
                                   options)
         except Mismatch as problem:
@@ -1227,6 +1277,7 @@ def main():
                         default=[ROOT / "tests/liberty/tiny.lib"])
     parser.add_argument("--dont-use", nargs="*", default=[])
     parser.add_argument("--for-layout", action="store_true", help="netlists for placement and routing")
+    parser.add_argument("--clock-gates", type=int, metavar="N", help="a gate for each N flip-flops with one enable")
     parser.add_argument("--skip", metavar="REGEX", help="points that are too hard to prove")
     parser.add_argument("--sabotage", action="store_true")
     parser.add_argument("--timeout", type=int, default=50)

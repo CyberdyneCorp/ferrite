@@ -60,6 +60,8 @@ def main():
     parser.add_argument("--clock", default="clk")
     parser.add_argument("--period", type=float, default=20, help="in ns")
     parser.add_argument("--utilization", type=int, default=45, help="part of the core area with cells, in percent")
+    parser.add_argument("--clock-gates", type=int, metavar="N", help="for Ferrite: a gate for each N flip-flops with one "
+                        "enable; LibreLane's own synthesis has none")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--ferrite", type=pathlib.Path, default=ROOT / "target/release/ferrite")
     parser.add_argument("--only", choices=["ferrite", "yosys"])
@@ -79,7 +81,8 @@ def main():
         if tag == "ferrite":
             subprocess.run([options.ferrite, "synth", "-q", folder / "source.v", "--top", options.top,
                             "--liberty", LIBERTY, "--dont-use", "*lpflow*", "--for-layout", "-o",
-                            folder / "ferrite.v"], check=True)
+                            folder / "ferrite.v",
+                            *([f"--clock-gates={options.clock_gates}"] if options.clock_gates else [])], check=True)
         results[tag] = run(folder, kit, tag, options, extra[tag])
     print("| " + " | ".join(["", *results]) + " |\n" + "|---" * (len(results) + 1) + "|")
     for name, key in METRICS.items():
