@@ -31,6 +31,7 @@ specs:
 # for netlists that are wrong.
 equivalence:
     cargo build --release
+    python3 tools/test_equiv.py
     python3 tools/equiv.py
     python3 tools/equiv.py --sabotage --lut 4
 
