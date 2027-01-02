@@ -1,6 +1,6 @@
 //! When each signal arrives.
 
-use ferrite_liberty::{Arc, Library, Sense};
+use ferrite_liberty::{Arc, CellTiming, Library, Sense};
 use ferrite_map::Netlist;
 
 use crate::Conditions;
@@ -43,15 +43,15 @@ pub struct Report {
 
 /// One edge of a signal.
 #[derive(Clone, Copy)]
-struct Edge {
-    time: f32,
-    slope: f32,
+pub(crate) struct Edge {
+    pub(crate) time: f32,
+    pub(crate) slope: f32,
     /// The wire and edge that it follows.
-    from: Option<(u32, usize)>,
+    pub(crate) from: Option<(u32, usize)>,
 }
 
 const NEVER: Edge = Edge { time: f32::NEG_INFINITY, slope: 0.0, from: None };
-const START: Edge = Edge { time: 0.0, slope: 0.0, from: None };
+pub(crate) const START: Edge = Edge { time: 0.0, slope: 0.0, from: None };
 
 /// Finds the longest path. Returns `None` if the library does not say how long a cell takes, or if there is
 /// no path.
@@ -73,14 +73,20 @@ pub fn analyze(netlist: &Netlist, library: &Library, conditions: Conditions) -> 
         next = from;
     }
     path.reverse();
-    let overloaded = design.nodes.iter().filter(|node| is_overloaded(&design, node)).count();
-    Some(Report { period: end.time, setup: end.setup, end: end.cell, path, overloaded, conditions })
+    Some(Report {
+        period: end.time,
+        setup: end.setup,
+        end: end.cell,
+        path,
+        overloaded: design.overloaded(),
+        conditions,
+    })
 }
 
 /// Where a path ends.
-struct End {
+pub(crate) struct End {
     /// When the signal is there, with the time that it must be stable before the clock.
-    time: f32,
+    pub(crate) time: f32,
     setup: f32,
     /// The wire and edge.
     signal: (u32, usize),
@@ -88,7 +94,7 @@ struct End {
     cell: Option<usize>,
 }
 
-fn latest_end(design: &Design<'_>, edges: &[[Edge; 2]]) -> Option<End> {
+pub(crate) fn latest_end(design: &Design<'_>, edges: &[[Edge; 2]]) -> Option<End> {
     let mut last: Option<End> = None;
     let mut consider = |signal: (u32, usize), setup: f32, cell: Option<usize>| {
         let time = edges[signal.0 as usize][signal.1].time + setup;
@@ -111,40 +117,40 @@ fn latest_end(design: &Design<'_>, edges: &[[Edge; 2]]) -> Option<End> {
     last
 }
 
-fn is_overloaded(design: &Design<'_>, node: &Node<'_>) -> bool {
-    let limit = node.timing.limits.iter().find(|(name, _)| name == node.pin);
-    let [fall, rise] = design.loads[node.output as usize];
-    limit.is_some_and(|(_, limit)| fall.max(rise) > *limit)
-}
-
 /// The falling and the rising edge of each wire.
-fn arrivals(design: &Design<'_>) -> Vec<[Edge; 2]> {
+pub(crate) fn arrivals(design: &Design<'_>) -> Vec<[Edge; 2]> {
     // Wires without a cell are inputs of the design.
     let mut edges = vec![[START; 2]; design.loads.len()];
     for &number in &design.order {
         let node = &design.nodes[number as usize];
-        edges[node.output as usize] = output_edges(design, node, &edges);
+        edges[node.output as usize] =
+            output_edges(node, node.timing, design.loads[node.output as usize], &edges);
     }
     edges
 }
 
-fn output_edges(design: &Design<'_>, node: &Node<'_>, edges: &[[Edge; 2]]) -> [Edge; 2] {
-    let loads = design.loads[node.output as usize];
+pub(crate) fn output_edges(
+    node: &Node<'_>,
+    timing: &CellTiming,
+    loads: [f32; 2],
+    edges: &[[Edge; 2]],
+) -> [Edge; 2] {
     let mut result = [NEVER; 2];
-    for arc in node.timing.arcs.iter().filter(|arc| arc.output == node.pin) {
+    for arc in timing.arcs.iter().filter(|arc| arc.output == node.pin) {
         let Some(wire) = node.wire_of(arc.input) else { continue };
         for (edge, result) in result.iter_mut().enumerate() {
             for &before in causes(arc, edge) {
                 // All clocks are ideal.
                 let clocked = node.is_clocked();
                 let input = if clocked { START } else { edges[wire as usize][before] };
-                let time = input.time + arc.delay[edge].at(input.slope, loads[edge]);
+                let (delay, slope) = arc.at(edge, input.slope, loads[edge]);
+                let time = input.time + delay;
                 if time > result.time {
                     result.time = time;
                     result.from = (!clocked).then_some((wire, before));
                 }
                 if input.time.is_finite() {
-                    result.slope = result.slope.max(arc.slope[edge].at(input.slope, loads[edge]));
+                    result.slope = result.slope.max(slope);
                 }
             }
         }
@@ -153,7 +159,7 @@ fn output_edges(design: &Design<'_>, node: &Node<'_>, edges: &[[Edge; 2]]) -> [E
 }
 
 /// The edges of the input that lead to an edge of the output.
-fn causes(arc: &Arc, edge: usize) -> &'static [usize] {
+pub(crate) fn causes(arc: &Arc, edge: usize) -> &'static [usize] {
     match (arc.sense, edge) {
         (Sense::Any, _) => &[0, 1],
         (Sense::Same, 0) | (Sense::Opposite, 1) => &[0],

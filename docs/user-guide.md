@@ -24,6 +24,7 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | `-o FILE` | Netlist. The ending `.json` or `.v` decides the format; LUTs and FPGAs need `.json` |
 | `--stats FILE` | Cell counts, area, depth, longest path and the time of each step, as JSON |
 | `--output-load PF` | Load of each output in picofarads, for the longest path. Default: four small inverters |
+| `--period NS` | Clock period that is enough, in nanoseconds. Default: as short as possible |
 | `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
 | `--no-sweep` | Does not look for equal logic. Faster, but the result is usually larger |
 | `--threads N` | Threads for simulation. Default: all, or fewer if they would need more than 1 GiB |
@@ -43,15 +44,18 @@ are used through Vulkan, Metal or Direct3D 12. `cargo build --release -p ferrite
 
 ## Clock of a library netlist
 
-If the Liberty file has delays, Ferrite prints the shortest clock period that the cells allow:
+If the Liberty file has delays, Ferrite adds buffers, makes critical cells stronger, and prints the shortest clock
+period that the result allows:
 
 ```
-Longest path: 7.710 ns, or 130 MHz, from cpu_state[5] to count_instr[2]
+Speed: 440 buffers added, 95 cells with another strength
+Longest path: 3.002 ns, or 333 MHz, from reg_op2[1] to alu_out_q[22]
 ```
 
-`--stats` lists every cell on that path. This is an estimate before placement, with the wire load of the library. All
-flip-flops count as if they used the same clock edge. Ferrite also says how many cells drive more than they
-may. It does not add buffers or stronger cells yet, so a later tool must do so.
+If a longer period is enough, `--period 5` saves area. Ferrite warns if it cannot reach the period.
+
+`--stats` lists every cell on the longest path. This is an estimate before placement, with the wire load of the library.
+All flip-flops count as if they used the same clock edge. Clocks get no buffers, as their trees come after placement.
 
 ## iCE40 FPGAs
 

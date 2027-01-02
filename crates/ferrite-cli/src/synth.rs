@@ -67,6 +67,8 @@ fn statistics(outcome: &Outcome) -> String {
         "cell_count": netlist.cells.len(),
         "area": netlist.area,
         "depth": netlist.depth,
+        "buffers": result.improvement.map(|improvement| improvement.buffers),
+        "resized": result.improvement.map(|improvement| improvement.resized),
         "timing": result.timing.as_ref().map(|timing| timing_of(netlist, timing)),
         "and_gates": result.ands,
         "and_depth": result.and_depth,
@@ -153,6 +155,13 @@ fn report(outcome: &Outcome) -> std::io::Result<()> {
     }
     if netlist.area > 0.0 {
         writeln!(out, "  {:>8.1}  area", netlist.area)?;
+    }
+    if let Some(improvement) = result.improvement {
+        writeln!(
+            out,
+            "Speed: {} buffers added, {} cells with another strength",
+            improvement.buffers, improvement.resized
+        )?;
     }
     if let Some(timing) = &result.timing {
         let (start, end) = ends(netlist, timing);

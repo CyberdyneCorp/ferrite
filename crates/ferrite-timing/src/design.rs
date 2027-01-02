@@ -4,8 +4,12 @@ use ferrite_ir::Direction;
 use ferrite_liberty::{CellTiming, Library};
 use ferrite_map::{CellKind, Net, Netlist};
 
+use crate::families::Member;
+
 /// A cell with the wires that it reads and drives.
 pub(crate) struct Node<'a> {
+    /// Name of the cell in the library.
+    pub(crate) name: &'a str,
     pub(crate) timing: &'a CellTiming,
     /// Number of the input in the timing of the cell, and the wire. Constants are left out.
     pub(crate) inputs: Vec<(usize, u32)>,
@@ -34,40 +38,82 @@ pub(crate) struct Design<'a> {
     pub(crate) loads: Vec<[f32; 2]>,
     /// Wires that leave the design.
     pub(crate) outputs: Vec<u32>,
+    pub(crate) output_load: f32,
 }
 
 impl<'a> Design<'a> {
     /// Returns `None` if the library does not say how long a cell takes, or if there is a loop.
-    pub(crate) fn new(
-        netlist: &'a Netlist,
-        library: &'a Library,
-        output_load: f32,
-    ) -> Option<Self> {
+    pub(crate) fn new(netlist: &Netlist, library: &'a Library, output_load: f32) -> Option<Self> {
         let nodes: Vec<Node<'a>> =
             netlist.cells.iter().map(|cell| node(&cell.kind, library)).collect::<Option<_>>()?;
         let ports = netlist.ports.iter().filter(|port| port.direction == Direction::Output);
         let outputs: Vec<u32> = ports.flat_map(|port| &port.bits).filter_map(wire).collect();
 
         let wires = netlist.wires as usize;
-        let (mut loads, mut readers) = (vec![[0.0; 2]; wires], vec![0usize; wires]);
-        for &wire in &outputs {
-            add(&mut loads[wire as usize], [output_load; 2]);
+        let mut design = Self { nodes, order: Vec::new(), loads: Vec::new(), outputs, output_load };
+        design.update(wires, library).then_some(design)
+    }
+
+    /// Finds the order and the loads again after a change of the connections. Returns `false` if there is a loop.
+    pub(crate) fn update(&mut self, wires: usize, library: &Library) -> bool {
+        let mut readers = vec![0usize; wires];
+        self.loads = vec![[0.0; 2]; wires];
+        for &wire in &self.outputs {
+            add(&mut self.loads[wire as usize], [self.output_load; 2]);
             readers[wire as usize] += 1;
         }
-        for node in &nodes {
+        for node in &self.nodes {
             for &(input, wire) in &node.inputs {
-                add(&mut loads[wire as usize], node.timing.inputs[input].load);
+                add(&mut self.loads[wire as usize], node.timing.inputs[input].load);
                 readers[wire as usize] += 1;
             }
         }
         if let Some(model) = &library.wires {
-            for (load, &readers) in loads.iter_mut().zip(&readers) {
+            for (load, &readers) in self.loads.iter_mut().zip(&readers) {
                 add(load, [model.load(readers); 2]);
             }
         }
-        let order = order(&nodes, wires)?;
-        Some(Self { nodes, order, loads, outputs })
+        let order = order(&self.nodes, wires);
+        let found = order.is_some();
+        self.order = order.unwrap_or_default();
+        found
     }
+
+    /// Number of cells with a larger load than they may have.
+    pub(crate) fn overloaded(&self) -> usize {
+        let load = |node: &&Node<'_>| self.loads[node.output as usize];
+        self.nodes.iter().filter(|node| overloads(node.timing, node.pin, load(node))).count()
+    }
+
+    /// Cells on the longest path between registers and ports.
+    pub(crate) fn depth(&self) -> u32 {
+        let mut depth = vec![0; self.loads.len()];
+        for &number in &self.order {
+            let node = &self.nodes[number as usize];
+            if !node.is_clocked() {
+                let inputs = node.inputs.iter().map(|&(_, wire)| depth[wire as usize]);
+                depth[node.output as usize] = 1 + inputs.max().unwrap_or(0);
+            }
+        }
+        depth.into_iter().max().unwrap_or(0)
+    }
+
+    /// Replaces a cell by one of the same family.
+    pub(crate) fn replace(&mut self, number: u32, member: Member<'a>) {
+        let Member { name, timing, .. } = member;
+        let node = &mut self.nodes[number as usize];
+        for &(input, wire) in &node.inputs {
+            let (new, old) = (timing.inputs[input].load, node.timing.inputs[input].load);
+            add(&mut self.loads[wire as usize], [new[0] - old[0], new[1] - old[1]]);
+        }
+        (node.name, node.timing) = (name, timing);
+    }
+}
+
+/// Whether a load is too large for a cell.
+pub(crate) fn overloads(timing: &CellTiming, pin: &str, load: [f32; 2]) -> bool {
+    let limit = timing.limits.iter().find(|(name, _)| name == pin);
+    limit.is_some_and(|(_, limit)| load[0].max(load[1]) > *limit)
 }
 
 fn add(load: &mut [f32; 2], more: [f32; 2]) {
@@ -82,7 +128,7 @@ fn wire(net: &Net) -> Option<u32> {
     }
 }
 
-fn node<'a>(kind: &'a CellKind, library: &'a Library) -> Option<Node<'a>> {
+fn node<'a>(kind: &CellKind, library: &'a Library) -> Option<Node<'a>> {
     let CellKind::Library { cell, inputs, output } = kind else { return None };
     let timing = library.timing.get(&**cell)?;
     let mut connected = Vec::with_capacity(inputs.len());
@@ -90,7 +136,9 @@ fn node<'a>(kind: &'a CellKind, library: &'a Library) -> Option<Node<'a>> {
         let input = timing.inputs.iter().position(|input| *input.name == **name)?;
         connected.extend(wire(net).map(|wire| (input, wire)));
     }
-    Some(Node { timing, inputs: connected, pin: &output.0, output: wire(&output.1)? })
+    let (name, _) = library.timing.get_key_value(&**cell)?;
+    let arc = timing.arcs.iter().find(|arc| *arc.output == *output.0)?;
+    Some(Node { name, timing, inputs: connected, pin: &arc.output, output: wire(&output.1)? })
 }
 
 fn order(nodes: &[Node<'_>], wires: usize) -> Option<Vec<u32>> {

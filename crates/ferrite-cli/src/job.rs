@@ -27,8 +27,11 @@ pub(crate) struct Job {
     #[arg(long, value_name = "PATTERN", requires = "liberty")]
     dont_use: Vec<String>,
     /// Load of each output in picofarads, for the longest path. Default: four small inverters.
-    #[arg(long, value_name = "PF", requires = "liberty", value_parser = parse_load)]
+    #[arg(long, value_name = "PF", requires = "liberty", value_parser = parse_amount)]
     output_load: Option<f32>,
+    /// Clock period in nanoseconds that is enough. Default: as short as possible.
+    #[arg(long, value_name = "NS", requires = "liberty", value_parser = parse_amount)]
+    period: Option<f32>,
     /// Define a macro.
     #[arg(short = 'D', value_name = "NAME[=VALUE]")]
     defines: Vec<String>,
@@ -156,6 +159,7 @@ impl Job {
             target,
             sweep: (!self.no_sweep).then_some(sweep),
             output_load: self.output_load,
+            period: self.period,
         };
         let result = synthesize(module, settings, &mut |stage| clock.lap(stage.name()));
         if let Some(warning) = simulator.warning() {
@@ -166,6 +170,14 @@ impl Job {
             (clock.report)(Event::Message(format!(
                 "warning: {} register bits have an initial value, which the cells cannot keep\n",
                 result.lost_initial_values
+            )));
+        }
+        if let (Some(timing), Some(wanted)) = (&result.timing, self.period)
+            && timing.period > wanted
+        {
+            (clock.report)(Event::Message(format!(
+                "warning: the longest path takes {:.3} ns, more than the period of {wanted} ns\n",
+                timing.period
             )));
         }
         Ok(Outcome { result, times: clock.times, simulator: simulator.used().to_owned() })
@@ -236,9 +248,9 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
-fn parse_load(text: &str) -> Result<f32, String> {
-    let load = text.parse::<f32>().ok().filter(|load| load.is_finite() && *load >= 0.0);
-    load.ok_or_else(|| "must be a number, not below 0".to_owned())
+fn parse_amount(text: &str) -> Result<f32, String> {
+    let amount = text.parse::<f32>().ok().filter(|amount| amount.is_finite() && *amount >= 0.0);
+    amount.ok_or_else(|| "must be a number, not below 0".to_owned())
 }
 
 /// Whether a name fits a pattern in which `*` stands for any text.
