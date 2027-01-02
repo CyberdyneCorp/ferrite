@@ -47,7 +47,7 @@ picorv32: external
 place: external
     cargo build --release
     python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial
-    python3 tools/place.py tools/fpga/ram.v --top ram --block-ram
+    python3 tools/place.py tools/fpga/ram.v --top ram
 
 # Compares time and results with Yosys.
 bench: external

@@ -22,6 +22,10 @@ Memories in block RAM keep their content in other places, and their writes may w
 of the source's state is given as a function of the netlist's state there. The proof shows that the function
 still holds after every clock, and for the values at power-on. What a block RAM gives for an address
 that is written at the same moment counts as unknown, unless the source allows it with `no_rw_check`.
+
+A read whose address comes from a register is different: the output of the block RAM, or what was written last, must
+always equal the element with that address. The proof starts from states in which this holds, and shows that it
+holds again after a clock.
 """
 
 import argparse
@@ -49,7 +53,8 @@ FPGAS = {"ice40": "read_verilog -defer +/ice40/cells_sim.v"}
 # An element of an array, and one of its bits.
 ELEMENT = re.compile(r"(.*?)\[(-?\d+)\](?:\[(\d+)\])?")
 # State of the netlist that the source does not have: of block RAMs, and of writes that wait.
-EXTRA = re.compile(r"\$(ram\d+\[\d+\]\.(memory\[|RDATA_I)|ram$|forward$|data$|write_\w+\[\d+\]$)")
+EXTRA = re.compile(r"\$(ram\d+\[\d+\]\.(memory\[|RDATA_I)|ram$|(ram\d+\$)?forward(\[\d+\])?$|data$|"
+                   r"written\[\d+\]$|write_\w+\[\d+\]$)")
 ANY_ON_COLLISION = re.compile(r"\bno_rw_check\b")
 
 PROMISE = re.compile(r"\bparallel_case\b")
@@ -342,7 +347,7 @@ class Memories:
         self.may_collide = may_collide
         # Every place of a bit, as there may be a copy for each read port.
         self.places = {}
-        for name, memory, low, width, mode in rams:
+        for name, memory, low, width, mode, _ in rams:
             shared = 1 << mode
             for row, pin in ((row, pin) for row in range(256) for pin in range(16)):
                 element, bit = row + 256 * (pin % shared), pin // shared
@@ -385,7 +390,11 @@ class Memories:
     def collisions(self):
         """When the output registers of block RAMs store a bit that is written at the same moment."""
         found, aig = {}, self.aig
-        for name, *_ in self.rams if self.may_collide else []:
+        for name, *_, address in self.rams:
+            # A promise about reads into registers says nothing about other reads.
+            if not self.may_collide and not address:
+                continue
+
             def pin(what):
                 return self.gate.value(self.nets[f"{name}.{what}"])[0]
 
@@ -455,6 +464,7 @@ class Memories:
         if not self.rams:
             return
         gold, later, clocks = self.gold, self.gate.after_clock(collisions), {}
+        yield from self.followers.pairs(later)
         for state, value in self.fixed.items():
             yield f"fixed {self.gate.names[state][0]}", (value, 0), later.value(state)
         gold_pins = {pins["Q"]: (kind, pins) for kind, pins in gold.flops}
@@ -485,6 +495,195 @@ class Memories:
             raise Mismatch(f"a write to {name} may wait at power-on")
         if start is not None and (not places or any(self.gate.initial(at) != start for at in places)):
             raise Mismatch(f"the value of {name} at power-on differs")
+
+
+class Followers:
+    """Reads from block RAM whose address comes from a register. They show an element at any time."""
+
+    def __init__(self, memories):
+        self.memories, self.gold, self.gate = memories, memories.gold, memories.gate
+        self.aig = memories.aig
+        self.gold_nets = {name: bit for bit, names in self.gold.names.items() for name in names}
+        self.elements = {key: state for state, key in memories.elements.items()}
+        # The cells of each port, ports of one memory together.
+        self.ports = {}
+        for name, memory, low, width, mode, address in memories.rams:
+            if address:
+                port = re.match(r"(.*\$ram\d+)\[\d+\]$", name)[1]
+                cells = self.ports.setdefault(memory, {}).setdefault(port, (address.split(), []))[1]
+                cells.append((name, low, width, mode))
+
+    def address(self, names):
+        """The bits of an address in the source now."""
+        return [(int(name), 0) if name in "01" else self.gold.value(self.gold_nets[name])
+                for name in names]
+
+    def read(self, memory, bit, address, later):
+        """A bit of the element with an address, as in the source, before or after a clock."""
+        values = []
+        for element in range(1 << len(address)):
+            key = memory, element, bit
+            if key in self.elements:
+                state = self.elements[key]
+                values.append(self.gold.value(self.gold.states[state]["D"] if later else state))
+            else:
+                # Nothing writes this bit, or there is no such element.
+                places = self.memories.places.get(key, [None])
+                fixed = self.memories.fixed.get(places[0])
+                values.append((0, 1) if fixed is None else (fixed, 0))
+        for choice in address:
+            values = [self.gold.gate("$_MUX_", low, high, choice)
+                      for low, high in zip(values[::2], values[1::2])]
+        return values[0]
+
+    def flags(self, memory, port):
+        """The flags of a port, by the lowest bit that they serve."""
+        names = {bit: f"{port}$forward[{bit}]" for bit in range(1 + max(key[2] for key in self.memories.places
+                                                                       if key[0] == memory))}
+        nets = {bit: self.memories.nets.get(name) for bit, name in names.items()}
+        return {bit: net for bit, net in nets.items() if net in self.gate.states}
+
+    def flag(self, port, bit):
+        """The flag that tells whether a port takes a bit from what was written last. None if it never does."""
+        if f"{port.rpartition('$')[0]}$written[{bit}]" not in self.memories.nets:
+            return None
+        return self.memories.nearest(f"{port}$forward[{bit}]", "")
+
+    def pins(self, cell, bit):
+        """The registers in a block RAM whose OR is a bit of its output."""
+        name, low, _, mode = cell
+        shared = 1 << mode
+        nets = (self.memories.nets[f"{name}.RDATA_I[{(bit - low) * shared + at}]"] for at in range(shared))
+        return [net for net in nets if net in self.gate.states]
+
+    def differ(self, a, b):
+        """Whether two addresses differ."""
+        result = 0
+        for (left, _), (right, _) in zip(a, b):
+            result = self.aig.either(result, self.gate.differ(left, right))
+        return result
+
+    def bind(self):
+        """Gives the output registers of block RAMs and what was written last only values that can occur."""
+        aig, bits = self.aig, self.gate.bits
+        for memory, ports in self.ports.items():
+            bound, written = [], {}
+            for port, (names, cells) in ports.items():
+                address = self.address(names)
+                flags = self.flags(memory, port)
+                for lane, flag in flags.items():
+                    # Two ports that both take what was written last read the same address.
+                    for others, where in bound:
+                        if lane in others:
+                            clash = aig.both(bits[others[lane]][0], self.differ(address, where))
+                            bits[flag] = aig.both(bits[flag][0], clash ^ 1), 0
+                bound.append((flags, address))
+                for cell in cells:
+                    for bit in range(cell[1], cell[1] + cell[2]):
+                        element, unknown = self.read(memory, bit, address, False)
+                        flag = self.flag(port, bit)
+                        takes = bits[flag][0] if flag else 0
+                        state = self.memories.nets.get(f"{memory}$written[{bit}]")
+                        if state in self.gate.states:
+                            written.setdefault(state, []).append((aig.both(takes, unknown ^ 1), element))
+                        self.bind_output(self.pins(cell, bit), aig.both(takes ^ 1, unknown ^ 1), element)
+            for state, choices in written.items():
+                value = bits[state][0]
+                for takes, element in reversed(choices):
+                    value = aig.either(aig.both(takes, element), aig.both(takes ^ 1, value))
+                bits[state] = value, 0
+
+    def bind_output(self, pins, holds, element):
+        """Makes the OR of some registers equal to a bit where `holds`, and leaves them free otherwise."""
+        aig, bits = self.aig, self.gate.bits
+        others = 0
+        for pin in pins[1:]:
+            others = aig.either(others, bits[pin][0])
+        for at, pin in enumerate(pins):
+            free = bits[pin][0]
+            value = aig.both(element, free if at else aig.either(free, others ^ 1))
+            bits[pin] = aig.either(aig.both(holds, value), aig.both(holds ^ 1, free)), 0
+
+    def pairs(self, later):
+        """What must be equal so that every port still shows its element after a clock."""
+        for memory, ports in self.ports.items():
+            before = []
+            for port, (names, cells) in ports.items():
+                # Where the source has an unknown address, that of the netlist counts.
+                address = [self.gate.value(self.memories.nets[f"{cells[0][0]}.RADDR[{at}]"])
+                           for at in range(len(names))]
+                yield from self.addresses(port, names, cells, address)
+                flags = self.flags(memory, port)
+                for cell in cells:
+                    for bit in range(cell[1], cell[1] + cell[2]):
+                        shown = (0, 0)
+                        for pin in self.pins(cell, bit):
+                            shown = later.gate("$_OR_", shown, later.value(pin))
+                        flag = self.flag(port, bit)
+                        if flag:
+                            written = later.value(self.memories.nets[f"{memory}$written[{bit}]"])
+                            shown = later.gate("$_MUX_", shown, written, later.value(flag))
+                        yield f"{port} shows {bit}", self.read(memory, bit, address, True), shown
+                for other, where in before:
+                    for lane in flags.keys() & other.keys():
+                        clash = self.aig.both(later.value(flags[lane])[0], later.value(other[lane])[0])
+                        yield f"{port} same address", (0, 0), \
+                            (self.aig.both(clash, self.differ(address, where)), 0)
+                before.append((flags, address))
+
+    def addresses(self, port, names, cells, address):
+        """The block RAM must read what the registers with the address get."""
+        starts = []
+        for at, name in enumerate(names):
+            if name in "01":
+                wanted = int(name), 0
+            else:
+                state = self.gold_nets[name]
+                pins = self.gold.states.get(state)
+                if pins is None:
+                    wanted = self.gold.value(state)
+                else:
+                    wanted = self.gold.value(pins["D"])
+                    starts.append(self.gold.initial(state))
+                    yield from self.clocks(port, state, cells)
+                # A register for it in the netlist must get just the same, also if that is unknown.
+                kept = self.memories.nets.get(name)
+                if kept in self.gate.states:
+                    flip = self.gate.bits[kept][0] ^ self.gold.bits[state][0]
+                    stored, unknown = self.gate.value(self.gate.states[kept]["D"])
+                    yield f"{port} address {at} kept", address[at], (stored ^ flip, unknown)
+            yield f"{port} address {at}", wanted, address[at]
+            for name, *_ in cells[1:]:
+                yield f"{port} address {at} copy", address[at], \
+                    self.gate.value(self.memories.nets[f"{name}.RADDR[{at}]"])
+        for name, _, _, mode in cells:
+            for at in range(len(names), 11):
+                yield f"{port} address {at}", (0, 0), self.gate.value(self.memories.nets[f"{name}.RADDR[{at}]"])
+        memory = re.match(r"(.*)\$ram\d+$", port)[1]
+        known = any(key[0] == memory and self.gold.initial(state) is not None
+                    for key, state in self.elements.items()) or \
+            any(key[0] == memory and places[0] in self.memories.fixed
+                for key, places in self.memories.places.items())
+        if known and None not in starts:
+            raise Mismatch(f"{port} does not show its element at power-on")
+
+    def clocks(self, port, state, cells):
+        """All registers of a port must have the clock of the address."""
+        kind = {pins["Q"]: kind for kind, pins in self.gold.flops}[state]
+        if kind[1]:
+            raise Mismatch(f"the address of {port} has an asynchronous reset")
+        clock = flip_lit(self.gold.value(self.gold.states[state]["C"]), kind[0] == "N")
+        memory = re.match(r"(.*)\$ram\d+$", port)[1]
+        used = set()
+        for cell in cells:
+            for bit in range(cell[1], cell[1] + cell[2]):
+                used |= {*self.pins(cell, bit), self.flag(port, bit),
+                         self.memories.nets.get(f"{memory}$written[{bit}]")}
+        kinds = {pins["Q"]: kind for kind, pins in self.gate.flops}
+        others = {flip_lit(self.gate.value(self.gate.states[reg]["C"]), kinds[reg][0] == "N")
+                  for reg in used if reg in self.gate.states}
+        for other in others:
+            yield f"{port} clock", clock, other
 
 
 def pair_up(gold, gate, aig, free, keeps_start, memories):
@@ -527,6 +726,8 @@ def pair_up(gold, gate, aig, free, keeps_start, memories):
             design.bits[bit] = (aig.input("port " + name), 0)
     for state, parts in held.items():
         gold.bits[state] = memories.value(parts, gate)
+    memories.followers = Followers(memories)
+    memories.followers.bind()
     collisions = memories.collisions()
     pairs = list(memories.pairs(held, collisions))
     gate_outputs = dict(gate.port_bits("output"))
@@ -662,7 +863,7 @@ def promises_hold(gold, aig):
 
 
 def block_rams(netlist):
-    """Name, memory, lowest bit, width and mode of each block RAM in a netlist."""
+    """Name, memory, lowest bit, width, mode and address registers of each block RAM in a netlist."""
     if netlist.suffix != ".json":
         return []
     (module,) = json.loads(netlist.read_text())["modules"].values()
@@ -671,7 +872,7 @@ def block_rams(netlist):
         if cell["type"] == "SB_RAM40_4K":
             notes = cell["attributes"]
             found.append((name, notes["memory"], int(notes["memory_bit"]), int(notes["memory_width"]),
-                          int(cell["parameters"]["READ_MODE"], 2)))
+                          int(cell["parameters"]["READ_MODE"], 2), notes.get("read_address")))
     return found
 
 

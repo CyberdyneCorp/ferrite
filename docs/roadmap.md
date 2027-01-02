@@ -21,8 +21,7 @@ equal or lower depth, for all targets in [performance.md](performance.md). Refac
 were not needed for that, and move to M7.
 
 M3 has started: nextpnr places and routes PicoRV32 on an iCE40 from Ferrite's netlist, with
-carry chains. Memories with clocked reads use block RAM. Next are reads whose address comes from a register, as in
-PicoRV32, and DSPs. The run on a board needs someone with a board.
+carry chains and its registers in block RAM. DSPs are next. The run on a board needs someone with a board.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
