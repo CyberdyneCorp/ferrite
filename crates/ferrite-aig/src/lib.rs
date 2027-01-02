@@ -12,8 +12,8 @@ mod network;
 mod sums;
 mod words;
 
-pub use balance::{balance, count_live_fanouts};
-pub use graph::{Aig, Lit};
+pub use balance::{balance, count_live_fanouts, is_needed};
+pub use graph::{Adder, Aig, Lit};
 pub use lower::{LowerError, Style, lower};
 pub use network::{Flop, Network, NetworkPort};
 pub use words::Reads;

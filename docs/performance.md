@@ -8,18 +8,18 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | --- | --- | --- | --- | --- |
 | PicoRV32, LUT4 | Time | 0.041 s | 1.35 s | 33 times as fast |
 | | Memory | 17 MB | 55 MB | |
-| | LUTs | 3456 | 3904 | 11.5 % better |
+| | LUTs | 3453 | 3904 | 11.6 % better |
 | | Depth | 9 | 10 | better |
 | PicoRV32, LUT5 | Time | 0.054 s | 1.36 s | 25 times as fast |
-| | LUTs | 2850 | 3038 | 6.2 % better |
+| | LUTs | 2849 | 3038 | 6.2 % better |
 | | Depth | 8 | 8 | equal |
 | PicoRV32, LUT6 | Time | 0.059 s | 1.35 s | 23 times as fast |
-| | LUTs | 2080 | 2192 | 5.1 % better |
+| | LUTs | 2078 | 2192 | 5.2 % better |
 | | Depth | 7 | 7 | equal |
 | PicoRV32, sky130 | Time | 0.114 s | 2.11 s | 19 times as fast |
 | | Memory | 20 MB | 62 MB | |
-| | Area | 74 471 µm² | 77 185 µm² | 3.5 % better |
-| | Cells | 6386 | 5687 | **12 % more** |
+| | Area | 74 470 µm² | 77 185 µm² | 3.5 % better |
+| | Cells | 6385 | 5687 | **12 % more** |
 | | Depth | 15 | 22 | better |
 | 16 multipliers of 32 bits, LUT4 | Time | 0.639 s | 5.09 s | 8 times as fast |
 | | Memory | 90 MB | 387 MB | |
@@ -31,14 +31,14 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Depth | 23 | 44 | better |
 | biRISC-V core, LUT4 | Time | 0.666 s | 19.2 s | 29 times as fast |
 | | Memory | 51 MB | 284 MB | |
-| | LUTs | 21 067 | 24 873 | 15.3 % better |
+| | LUTs | 21 112 | 24 873 | 15.1 % better |
 | | Depth | 33 | 59 | better |
 | biRISC-V core, LUT6 | Time | 0.824 s | 19.3 s | 23 times as fast |
-| | LUTs | 15 085 | 17 696 | 14.8 % better |
+| | LUTs | 15 141 | 17 696 | 14.4 % better |
 | | Depth | 23 | 38 | better |
 | biRISC-V core, sky130 | Time | 1.19 s | 49.5 s | 42 times as fast |
 | | Memory | 92 MB | 338 MB | |
-| | Area | 423 173 µm² | 438 006 µm² | 3.4 % better |
+| | Area | 424 067 µm² | 438 006 µm² | 3.2 % better |
 | | Depth | 45 | 62 | better |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
@@ -53,6 +53,7 @@ Yosys is version 0.72 with `synth_ice40`, and uses no block RAM, as Ferrite has 
 
 | | Logic cells | Clock | Slowest and fastest |
 | --- | --- | --- | --- |
+| Ferrite | 4609 | 75.7 MHz | 75.2 to 79.3 |
 | Ferrite, without carry chains | 4918 | 73.9 MHz | 71.5 to 77.0 |
 | Yosys | 4885 | 61.4 MHz | 60.0 to 65.1 |
 | Yosys, without carry chains | 5052 | 39.9 MHz | 38.9 to 40.3 |

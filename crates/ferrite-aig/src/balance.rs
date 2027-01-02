@@ -12,14 +12,16 @@ pub fn balance(network: &Network) -> Network {
     let fanouts = count_live_fanouts(network);
     let mut aig = Aig::default();
     let mut map = vec![Lit::FALSE; old.len()];
-    // The inputs keep their order, which ports and flip-flops rely on.
-    for &node in old.inputs() {
-        map[node as usize] = aig.add_input();
-    }
     let inner = find_inner(old, &fanouts);
     let mut leaves = Vec::new();
     for node in 1..old.len() as u32 {
-        if old.fanins(node).is_none() || inner[node as usize] || fanouts[node as usize] == 0 {
+        if old.fanins(node).is_none() {
+            if is_needed(old, &fanouts, node) {
+                map[node as usize] = aig.copy_input(old, node, &map);
+            }
+            continue;
+        }
+        if inner[node as usize] || fanouts[node as usize] == 0 {
             continue;
         }
         leaves.clear();
@@ -27,6 +29,13 @@ pub fn balance(network: &Network) -> Network {
         map[node as usize] = join(&mut aig, leaves.iter().map(|leaf| translate(&map, *leaf)));
     }
     network.with_logic(aig, &map)
+}
+
+/// Whether to keep an input: always, unless it comes from an adder that nothing uses.
+#[must_use]
+pub fn is_needed(aig: &Aig, fanouts: &[u32], input: u32) -> bool {
+    let used = |node: u32| fanouts[node as usize] > 0;
+    aig.adder_of(input).is_none_or(|adder| used(adder.sum) || used(adder.carry()))
 }
 
 fn translate(map: &[Lit], lit: Lit) -> Lit {
@@ -44,6 +53,13 @@ pub fn count_live_fanouts(network: &Network) -> Vec<u32> {
         if let Some(fanins) = network.aig.fanins(node).filter(|_| fanouts[node as usize] > 0) {
             for fanin in fanins {
                 fanouts[fanin.node() as usize] += 1;
+            }
+        }
+        // The carry has been visited before.
+        let adder = network.aig.adder_of(node).filter(|adder| adder.sum == node);
+        if let Some(adder) = adder.filter(|_| is_needed(&network.aig, &fanouts, node)) {
+            for input in adder.inputs {
+                fanouts[input.node() as usize] += 1;
             }
         }
     }

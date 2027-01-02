@@ -71,14 +71,34 @@ impl fmt::Debug for Lit {
     }
 }
 
+/// One bit of a carry chain: a cell that adds three bits. Its two outputs are inputs of the logic, which
+/// come directly after one another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Adder {
+    /// The bits to add, of which the last is the carry from the bit before.
+    pub inputs: [Lit; 3],
+    /// The node of the sum.
+    pub sum: u32,
+}
+
+impl Adder {
+    /// The node of the carry to the next bit.
+    #[must_use]
+    pub fn carry(&self) -> u32 {
+        self.sum + 1
+    }
+}
+
 /// AND gates with two inputs, and inverters on the edges. Node 0 is the constant 0, and fan-ins
-/// always come before the nodes that use them.
+/// always come before the nodes that use them. The same holds for the inputs of adders and their outputs.
 #[derive(Clone, Debug)]
 pub struct Aig {
     /// The fan-ins of each AND. An input has [`Lit::UNKNOWN`] first.
     fanins: Vec<[Lit; 2]>,
     levels: Vec<u32>,
     inputs: Vec<u32>,
+    /// In the order of their nodes.
+    adders: Vec<Adder>,
     /// Open-addressing table of AND nodes, 0 where empty.
     table: Vec<u32>,
 }
@@ -89,6 +109,7 @@ impl Default for Aig {
             fanins: vec![[Lit::FALSE; 2]],
             levels: vec![0],
             inputs: Vec::new(),
+            adders: Vec::new(),
             table: vec![0; 1024],
         }
     }
@@ -113,7 +134,7 @@ impl Aig {
         self.fanins.len() - 1 - self.inputs.len()
     }
 
-    /// The input nodes in the order they were added.
+    /// The input nodes in the order they were added, with the outputs of adders.
     #[must_use]
     pub fn inputs(&self) -> &[u32] {
         &self.inputs
@@ -136,6 +157,44 @@ impl Aig {
     #[must_use]
     pub fn lit_level(&self, lit: Lit) -> u32 {
         if lit == Lit::UNKNOWN { 0 } else { self.level(lit.node()) }
+    }
+
+    /// The adders, each after those that its inputs depend on.
+    #[must_use]
+    pub fn adders(&self) -> &[Adder] {
+        &self.adders
+    }
+
+    /// The adder that a node is an output of.
+    #[must_use]
+    pub fn adder_of(&self, node: u32) -> Option<&Adder> {
+        let after = self.adders.partition_point(|adder| adder.sum <= node);
+        let adder = self.adders.get(after.checked_sub(1)?)?;
+        (node <= adder.carry()).then_some(adder)
+    }
+
+    /// Adds an adder, and returns its sum and its carry. Within a chain, the carry costs no level.
+    pub fn add_adder(&mut self, inputs: [Lit; 3]) -> [Lit; 2] {
+        let [a, b, carry] = inputs.map(|lit| self.lit_level(lit));
+        let entry = a.max(b) + 2;
+        let outputs = [self.add_input(), self.add_input()];
+        self.adders.push(Adder { inputs, sum: outputs[0].node() });
+        self.levels[outputs[0].node() as usize] = entry.max(carry + 2);
+        self.levels[outputs[1].node() as usize] = entry.max(carry);
+        outputs
+    }
+
+    /// Copies an input from a graph whose nodes before it have their new places in `map`. An adder is
+    /// copied with its sum.
+    pub fn copy_input(&mut self, from: &Self, node: u32, map: &[Lit]) -> Lit {
+        match from.adder_of(node) {
+            Some(adder) if adder.sum == node => {
+                let place = |lit: Lit| map[lit.node() as usize].flip(lit.inverted());
+                self.add_adder(adder.inputs.map(place))[0]
+            }
+            Some(adder) => Lit::new(map[adder.sum as usize].node() + 1),
+            None => self.add_input(),
+        }
     }
 
     /// Adds an input.
@@ -298,7 +357,25 @@ impl Aig {
         row.first().copied().unwrap_or(empty)
     }
 
-    /// The value of every node for 64 input patterns at once.
+    /// The value of every node for 64 patterns of the inputs that are not outputs of adders.
+    #[must_use]
+    pub fn evaluate(&self, inputs: &[u64]) -> Vec<u64> {
+        let (mut values, mut words) = (vec![0u64; self.fanins.len()], inputs.iter());
+        for node in 1..self.fanins.len() as u32 {
+            let at = node as usize;
+            if let Some([a, b]) = self.fanins(node) {
+                values[at] = Self::value(&values, a) & Self::value(&values, b);
+            } else if let Some(adder) = self.adder_of(node) {
+                let [a, b, c] = adder.inputs.map(|lit| Self::value(&values, lit));
+                values[at] = if node == adder.sum { a ^ b ^ c } else { a & b | c & (a | b) };
+            } else {
+                values[at] = words.next().copied().unwrap_or(0);
+            }
+        }
+        values
+    }
+
+    /// The value of every node for 64 input patterns at once. Outputs of adders are inputs here.
     #[must_use]
     pub fn simulate(&self, inputs: &[u64]) -> Vec<u64> {
         let mut values = vec![0u64; self.fanins.len()];

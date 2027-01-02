@@ -33,8 +33,25 @@ fn prefixes(aig: &mut Aig, bits: &[Carry]) -> Vec<Carry> {
     out
 }
 
+/// The least number of bits for which an adder is a carry chain, or `None` if there are no such cells.
+pub(crate) type ShortestChain = Option<usize>;
+
 /// `a + b + carry`, cut to the width of `a`.
-pub(crate) fn add(aig: &mut Aig, a: &[Lit], b: &[Lit], carry: Lit) -> Vec<Lit> {
+pub(crate) fn add(
+    aig: &mut Aig,
+    a: &[Lit],
+    b: &[Lit],
+    carry: Lit,
+    chain: ShortestChain,
+) -> Vec<Lit> {
+    // Nothing is added in the lowest bits, where one operand is 0.
+    let low = a.iter().zip(b).take_while(|&(&a, &b)| a == Lit::FALSE || b == Lit::FALSE).count();
+    let low = if carry == Lit::FALSE { low } else { 0 };
+    if chain.is_some_and(|shortest| a.len() - low >= shortest) {
+        let mut sum: Vec<Lit> = a.iter().zip(b).take(low).map(|(&a, &b)| aig.or(a, b)).collect();
+        sum.extend(add_in_chain(aig, &a[low..], &b[low..], carry));
+        return sum;
+    }
     let half: Vec<Lit> = a.iter().zip(b).map(|(&a, &b)| aig.xor(a, b)).collect();
     let mut carries = vec![(carry, Lit::FALSE)];
     for ((&a, &b), &half) in a.iter().zip(b).zip(&half).take(a.len().saturating_sub(1)) {
@@ -44,10 +61,25 @@ pub(crate) fn add(aig: &mut Aig, a: &[Lit], b: &[Lit], carry: Lit) -> Vec<Lit> {
     half.iter().zip(carries).map(|(&half, (carry, _))| aig.xor(half, carry)).collect()
 }
 
+fn add_in_chain(aig: &mut Aig, a: &[Lit], b: &[Lit], mut carry: Lit) -> Vec<Lit> {
+    let mut sum = Vec::with_capacity(a.len());
+    for (&a, &b) in a.iter().zip(b) {
+        if [a, b, carry].contains(&Lit::UNKNOWN) {
+            carry = Lit::UNKNOWN;
+            sum.push(carry);
+            continue;
+        }
+        let [bit, next] = aig.add_adder([a, b, carry]);
+        sum.push(bit);
+        carry = next;
+    }
+    sum
+}
+
 /// `a - b`.
-pub(crate) fn sub(aig: &mut Aig, a: &[Lit], b: &[Lit]) -> Vec<Lit> {
+pub(crate) fn sub(aig: &mut Aig, a: &[Lit], b: &[Lit], chain: ShortestChain) -> Vec<Lit> {
     let inverted: Vec<Lit> = b.iter().map(|&b| !b).collect();
-    add(aig, a, &inverted, Lit::TRUE)
+    add(aig, a, &inverted, Lit::TRUE, chain)
 }
 
 /// How to build a comparison.
@@ -164,7 +196,7 @@ impl Columns {
     /// Adds all columns with the Dadda scheme. Each stage takes every column down to the same
     /// height, so that no carry has to pass through all columns, and an adder joins the last two
     /// rows. Its carry input takes a third bit of the lowest column.
-    pub(crate) fn sum(mut self, aig: &mut Aig) -> Vec<Lit> {
+    pub(crate) fn sum(mut self, aig: &mut Aig, chain: ShortestChain) -> Vec<Lit> {
         self.subtract_excess(aig);
         let highest = self.columns.iter().map(BinaryHeap::len).max().unwrap_or(0);
         let mut heights = vec![2];
@@ -185,7 +217,7 @@ impl Columns {
         let first: Vec<Lit> = (0..width).map(|column| self.pop(column)).collect();
         let second: Vec<Lit> = (0..width).map(|column| self.pop(column)).collect();
         let carry = if width > 0 { self.pop(0) } else { Lit::FALSE };
-        let mut sum = add(aig, &first, &second, carry);
+        let mut sum = add(aig, &first, &second, carry, chain);
         sum[self.unknown..].fill(Lit::UNKNOWN);
         sum
     }
@@ -214,7 +246,12 @@ fn significant(bits: &[Lit]) -> usize {
 }
 
 /// Unsigned quotient and remainder by subtracting and restoring.
-pub(crate) fn divide(aig: &mut Aig, a: &[Lit], b: &[Lit]) -> (Vec<Lit>, Vec<Lit>) {
+pub(crate) fn divide(
+    aig: &mut Aig,
+    a: &[Lit],
+    b: &[Lit],
+    chain: ShortestChain,
+) -> (Vec<Lit>, Vec<Lit>) {
     let width = a.len();
     let mut divisor = b.to_vec();
     divisor.push(Lit::FALSE);
@@ -226,7 +263,7 @@ pub(crate) fn divide(aig: &mut Aig, a: &[Lit], b: &[Lit]) -> (Vec<Lit>, Vec<Lit>
         rest.pop();
         rest.insert(0, a[index]);
         let fits = !less(aig, &rest, &divisor, how);
-        let reduced = sub(aig, &rest, &divisor);
+        let reduced = sub(aig, &rest, &divisor, chain);
         for (old, new) in rest.iter_mut().zip(reduced) {
             *old = aig.mux(fits, new, *old);
         }

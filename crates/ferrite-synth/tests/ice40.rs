@@ -56,3 +56,22 @@ fn registers_with_one_at_power_on_store_the_inverse() {
     assert!(netlist.names.iter().any(|(name, _)| name == "s$inverse"), "{:?}", netlist.names);
     assert!(count_cells(&netlist).contains_key("SB_DFFS"), "the reset value must be inverted too");
 }
+
+#[test]
+fn adders_are_carry_chains() {
+    let source = "module top(input [15:0] a, b, output [15:0] y); assign y = a + b; endmodule";
+    let netlist = build(source);
+    let counts = count_cells(&netlist);
+    // The highest bit has no carry to give away.
+    assert_eq!((counts["SB_LUT4"], counts["SB_CARRY"]), (16, 15));
+    assert!(netlist.depth <= 4, "{} levels", netlist.depth);
+}
+
+/// What only an unused bit of a sum depends on must go, and the bits below it must stay.
+#[test]
+fn unused_bits_of_a_sum_take_no_cells() {
+    let source = "module top(input [15:0] a, b, output [3:0] y); wire [15:0] s = a + b;
+                  assign y = s[3:0]; endmodule";
+    let counts = count_cells(&build(source));
+    assert_eq!((counts["SB_LUT4"], counts["SB_CARRY"]), (4, 3));
+}

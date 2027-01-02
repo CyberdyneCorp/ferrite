@@ -29,7 +29,7 @@ fn run(network: &Network, inputs: &[u64]) -> u64 {
     for (port, &input) in network.ports.iter().zip(inputs) {
         words.extend((0..port.bits.len()).map(|bit| input >> bit & 1));
     }
-    let values = network.aig.simulate(&words);
+    let values = network.aig.evaluate(&words);
     let out = &network.ports[inputs.len()].bits;
     out.iter().enumerate().map(|(at, &bit)| (Aig::value(&values, bit) & 1) << at).sum()
 }
@@ -43,12 +43,15 @@ fn check(
     let module = module(widths, build);
     let decoded = (1..6).map(|index_bits| Reads::Decoded { index_bits });
     for (at, reads) in decoded.chain([Reads::Tree]).enumerate() {
-        let style = Style { reads, compare_group: 2 + at };
+        let style = Style { reads, compare_group: 2 + at, shortest_chain: None };
         let network = lower(&module, style).unwrap();
         assert_eq!(run(&network, inputs), want, "lowered with {style:?}");
         let balanced = balance(&network);
         assert_eq!(run(&balanced, inputs), want, "balanced with {style:?}");
         assert!(balanced.depth() <= network.depth());
+        let chained = lower(&module, Style { shortest_chain: Some(1 + at), ..style }).unwrap();
+        assert_eq!(run(&chained, inputs), want, "lowered with carry chains");
+        assert_eq!(run(&balance(&chained), inputs), want, "balanced with carry chains");
         // Other operations do not depend on this.
         if !module
             .graph
@@ -61,7 +64,7 @@ fn check(
     }
 }
 
-const STYLE: Style = Style { reads: Reads::Tree, compare_group: 2 };
+const STYLE: Style = Style { reads: Reads::Tree, compare_group: 2, shortest_chain: None };
 
 fn mask(width: u32) -> u64 {
     (1 << width) - 1

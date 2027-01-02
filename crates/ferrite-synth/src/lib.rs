@@ -230,7 +230,9 @@ fn style_for(target: Target<'_>) -> Style {
         Target::Luts(6) => (Reads::Tree, 3),
         Target::Luts(_) => (Reads::Tree, 2),
     };
-    Style { reads, compare_group }
+    // With two bits, both forms take the same number of cells.
+    let shortest_chain = matches!(target, Target::Ice40).then_some(3);
+    Style { reads, compare_group, shortest_chain }
 }
 
 fn merge_equal(

@@ -1,0 +1,4 @@
+- [x] 1.1 Adders in the logic, and in every pass
+- [x] 1.2 Delays of carries in the LUT mapper, and cells
+- [x] 1.3 Shortest chain, measured after placement
+- [x] 1.4 Tests and documentation
