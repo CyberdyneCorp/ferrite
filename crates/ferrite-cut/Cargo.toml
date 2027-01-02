@@ -1,0 +1,14 @@
+[package]
+name = "ferrite-cut"
+description = "Small cuts of logic and their truth tables for Ferrite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrite-aig.workspace = true

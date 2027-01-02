@@ -17,7 +17,8 @@ pub struct Cut {
 
 impl Cut {
     /// The cut of a node that is the node itself.
-    fn trivial(node: u32) -> Self {
+    #[must_use]
+    pub fn trivial(node: u32) -> Self {
         let mut leaves = [0; 6];
         leaves[0] = node;
         Self { leaves, len: 1, signature: 1 << (node % 64), table: INPUTS[0] }
@@ -52,6 +53,22 @@ impl Cut {
         Some(Self { leaves, len: len as u8, signature, table: 0 })
     }
 
+    /// Joins the cuts of both fan-ins of an AND, if the result has at most `max` leaves.
+    #[must_use]
+    pub fn and(fanins: [(&Self, bool); 2], max: usize) -> Option<Self> {
+        let mut cut = fanins[0].0.union(fanins[1].0, max)?;
+        cut.complete(fanins);
+        Some(cut)
+    }
+
+    /// Computes the table of a union for an AND of two cuts, each possibly inverted.
+    fn complete(&mut self, fanins: [(&Self, bool); 2]) {
+        let [a, b] = fanins
+            .map(|(cut, inverted)| cut.table_over(self) ^ if inverted { u64::MAX } else { 0 });
+        self.table = a & b;
+        self.reduce();
+    }
+
     /// The table of this cut over the leaves of a larger one.
     fn table_over(&self, larger: &Self) -> u64 {
         let mut table = self.table;
@@ -67,7 +84,8 @@ impl Cut {
     }
 
     /// The node and phase that this cut is a copy of, if it is one. Node 0 is the constant 0.
-    pub(crate) fn copy_of(&self) -> Option<Lit> {
+    #[must_use]
+    pub fn copy_of(&self) -> Option<Lit> {
         (self.len == 1).then(|| Lit::new(self.leaves[0]).flip(self.table != INPUTS[0]))
     }
 
@@ -96,7 +114,8 @@ impl Cut {
     }
 
     /// Whether every leaf of this cut is in the other one.
-    fn is_within(&self, other: &Self) -> bool {
+    #[must_use]
+    pub fn is_within(&self, other: &Self) -> bool {
         self.len <= other.len
             && self.signature & !other.signature == 0
             && self.leaves().iter().all(|leaf| other.leaves().contains(leaf))
@@ -170,10 +189,7 @@ impl Builder<'_> {
                 if found.iter().any(|other| other.cut.is_within(&cut)) {
                     continue;
                 }
-                let invert = |lit: Lit| if lit.inverted() { u64::MAX } else { 0 };
-                cut.table =
-                    (first.table_over(&cut) ^ invert(a)) & (second.table_over(&cut) ^ invert(b));
-                cut.reduce();
+                cut.complete([(first, a.inverted()), (second, b.inverted())]);
                 found.retain(|other| !cut.is_within(&other.cut));
                 let leaves = cut.leaves().iter().map(|&leaf| leaf as usize);
                 let depth = leaves.clone().map(|leaf| self.depth[leaf]).max().unwrap_or(0) + 1;

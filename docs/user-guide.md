@@ -59,6 +59,8 @@ Arrays become registers, as there is no block RAM yet. Large memories are theref
 
 ## Differences from Yosys
 
+- **Registers can disappear.** Like Yosys, Ferrite removes registers that always have one value, and
+  those that no output depends on. A register that nothing ever sets becomes 0.
 - **`x` is a free choice.** Ferrite uses it to make logic smaller. The result is then 0 or 1, but not
   a particular one.
 - **`full_case` and `parallel_case` are believed.** If no arm matches, or several do, the result is
@@ -82,5 +84,6 @@ source, and then that the proof fails for netlists with one wrong cell. To prove
 python3 tools/equiv.py cpu.v --lut 4 --liberty
 ```
 
-Registers keep their names, so the proof compares the logic between them. It needs one source file
+Registers keep their names, so the proof compares the logic between them. For registers that Ferrite
+removed, it proves that they always had one value or did not matter. It needs one source file
 whose top module has the name of the file, or a comment `// top: name`.

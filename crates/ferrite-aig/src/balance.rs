@@ -9,7 +9,7 @@ use crate::{Aig, Lit, Network};
 #[must_use]
 pub fn balance(network: &Network) -> Network {
     let old = &network.aig;
-    let fanouts = count_fanouts(network);
+    let fanouts = count_live_fanouts(network);
     let mut aig = Aig::default();
     let mut map = vec![Lit::FALSE; old.len()];
     // The inputs keep their order, which ports and flip-flops rely on.
@@ -26,27 +26,16 @@ pub fn balance(network: &Network) -> Network {
         collect_leaves(old, &inner, node, &mut leaves);
         map[node as usize] = join(&mut aig, leaves.iter().map(|leaf| translate(&map, *leaf)));
     }
-    let mut out = Network {
-        name: network.name.clone(),
-        aig,
-        ports: network.ports.clone(),
-        flops: network.flops.clone(),
-    };
-    for bit in out.ports.iter_mut().flat_map(|port| &mut port.bits) {
-        *bit = translate(&map, *bit);
-    }
-    for flop in &mut out.flops {
-        flop.output = translate(&map, flop.output);
-        flop.map_inputs(|lit| translate(&map, lit));
-    }
-    out
+    network.with_logic(aig, &map)
 }
 
 fn translate(map: &[Lit], lit: Lit) -> Lit {
     map[lit.node() as usize].flip(lit.inverted())
 }
 
-fn count_fanouts(network: &Network) -> Vec<u32> {
+/// How often each node is used by logic that reaches an output or flip-flop.
+#[must_use]
+pub fn count_live_fanouts(network: &Network) -> Vec<u32> {
     let mut fanouts = vec![0u32; network.aig.len()];
     for sink in network.sinks() {
         fanouts[sink.node() as usize] += 1;

@@ -18,6 +18,8 @@ ferrite-liberty = { version = "0.1.0", path = "crates/ferrite-liberty" }
 ferrite-map = { version = "0.1.0", path = "crates/ferrite-map" }
 ferrite-export = { version = "0.1.0", path = "crates/ferrite-export" }
 ferrite-synth = { version = "0.1.0", path = "crates/ferrite-synth" }
+ferrite-cut = { version = "0.1.0", path = "crates/ferrite-cut" }
+ferrite-opt = { version = "0.1.0", path = "crates/ferrite-opt" }
 ferrite-gpu = { version = "0.1.0", path = "crates/ferrite-gpu" }
 ferrite-sim = { version = "0.1.0", path = "crates/ferrite-sim" }
 ferrite-sat = { version = "0.1.0", path = "crates/ferrite-sat" }

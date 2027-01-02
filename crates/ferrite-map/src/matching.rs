@@ -3,7 +3,7 @@
 use ferrite_liberty::{Gate, Library};
 use rustc_hash::FxHashMap;
 
-use crate::truth::{flip_input, swap};
+use ferrite_cut::truth::{flip_input, swap};
 
 /// The most inputs of a gate, as truth tables have 64 bits.
 pub(crate) const MAX_INPUTS: usize = 6;
@@ -119,7 +119,7 @@ fn for_permutations(table: u64, count: usize, f: &mut impl FnMut(u64, [u8; MAX_I
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::truth::INPUTS;
+    use ferrite_cut::truth::INPUTS;
 
     #[test]
     fn finds_every_order_and_inversion() {

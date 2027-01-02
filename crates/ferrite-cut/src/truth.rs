@@ -1,7 +1,7 @@
 //! Truth tables of up to six inputs in 64 bits. Inputs that are not in use do not change the table.
 
 /// The value of each input for all 64 combinations.
-pub(crate) const INPUTS: [u64; 6] = [
+pub const INPUTS: [u64; 6] = [
     0xAAAA_AAAA_AAAA_AAAA,
     0xCCCC_CCCC_CCCC_CCCC,
     0xF0F0_F0F0_F0F0_F0F0,
@@ -11,7 +11,8 @@ pub(crate) const INPUTS: [u64; 6] = [
 ];
 
 /// Exchanges two inputs, where `a < b`.
-pub(crate) fn swap(table: u64, a: usize, b: usize) -> u64 {
+#[must_use]
+pub fn swap(table: u64, a: usize, b: usize) -> u64 {
     if a == b {
         return table;
     }
@@ -22,14 +23,29 @@ pub(crate) fn swap(table: u64, a: usize, b: usize) -> u64 {
 }
 
 /// Whether the table changes with an input.
-pub(crate) fn depends_on(table: u64, input: usize) -> bool {
+#[must_use]
+pub fn depends_on(table: u64, input: usize) -> bool {
     (table >> (1u32 << input) ^ table) & !INPUTS[input] != 0
 }
 
 /// Inverts an input.
-pub(crate) fn flip_input(table: u64, input: usize) -> u64 {
+#[must_use]
+pub fn flip_input(table: u64, input: usize) -> u64 {
     let shift = 1u32 << input;
     (table & INPUTS[input]) >> shift | (table & !INPUTS[input]) << shift
+}
+
+/// The table with an input fixed to 0 or 1, which then no longer changes it.
+#[must_use]
+pub fn fix(table: u64, input: usize, value: bool) -> u64 {
+    let shift = 1u32 << input;
+    if value {
+        let high = table & INPUTS[input];
+        high | high >> shift
+    } else {
+        let low = table & !INPUTS[input];
+        low | low << shift
+    }
 }
 
 #[cfg(test)]
@@ -46,6 +62,7 @@ mod tests {
             assert_eq!(swap(table, low, high), inputs[0] & !inputs[1] | inputs[2]);
         }
         assert_eq!(flip_input(a & b, 1), a & !b);
+        assert_eq!([fix(a & !b, 1, false), fix(a & !b, 1, true)], [a, 0]);
         assert!(depends_on(a & b, 0) && !depends_on(a & b, 2));
     }
 }

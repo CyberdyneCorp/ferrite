@@ -371,6 +371,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrite-cut"
+version = "0.1.0"
+dependencies = [
+ "ferrite-aig",
+]
+
+[[package]]
 name = "ferrite-export"
 version = "0.1.0"
 dependencies = [
@@ -409,8 +416,20 @@ name = "ferrite-map"
 version = "0.1.0"
 dependencies = [
  "ferrite-aig",
+ "ferrite-cut",
  "ferrite-ir",
  "ferrite-liberty",
+ "rustc-hash 2.1.5",
+]
+
+[[package]]
+name = "ferrite-opt"
+version = "0.1.0"
+dependencies = [
+ "ferrite-aig",
+ "ferrite-cut",
+ "ferrite-ir",
+ "proptest",
  "rustc-hash 2.1.5",
 ]
 
@@ -443,6 +462,7 @@ dependencies = [
  "ferrite-ir",
  "ferrite-liberty",
  "ferrite-map",
+ "ferrite-opt",
  "ferrite-sat",
  "ferrite-sim",
  "ferrite-verilog",

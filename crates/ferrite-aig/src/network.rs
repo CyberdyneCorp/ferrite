@@ -83,6 +83,21 @@ impl Network {
         outputs.chain(self.flops.iter().flat_map(Flop::inputs))
     }
 
+    /// The same design with other logic. `map` has the place of each old node in the new logic.
+    #[must_use]
+    pub fn with_logic(&self, aig: Aig, map: &[Lit]) -> Self {
+        let translate = |lit: Lit| map[lit.node() as usize].flip(lit.inverted());
+        let (mut ports, mut flops) = (self.ports.clone(), self.flops.clone());
+        for bit in ports.iter_mut().flat_map(|port| &mut port.bits) {
+            *bit = translate(*bit);
+        }
+        for flop in &mut flops {
+            flop.output = translate(flop.output);
+            flop.map_inputs(translate);
+        }
+        Self { name: self.name.clone(), aig, ports, flops }
+    }
+
     /// Number of gates on the longest path.
     #[must_use]
     pub fn depth(&self) -> u32 {
