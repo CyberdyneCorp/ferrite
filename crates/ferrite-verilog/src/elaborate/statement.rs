@@ -1,14 +1,16 @@
 //! Statements, run one after the other.
 
-use ferrite_base::Span;
-use ferrite_ir::Bits;
+use std::rc::Rc;
+
+use ferrite_base::{Span, Symbol};
 
 use super::branch::Hits;
-use super::{Elaborator, Result, ScopeId, error};
-use crate::syntax::tree::{Expr, Item, ItemKind, Stmt, StmtKind};
-
-/// Iterations of all loops that one procedure or assignment runs.
-const MAX_ITERATIONS: u32 = 1 << 20;
+use super::flow::Exit;
+use super::mask::Mask;
+use super::process::State;
+use super::types::Type;
+use super::{Elaborator, Entity, Result, ScopeId, VariableId, error};
+use crate::syntax::tree::{Declaration, Expr, Item, ItemKind, Stmt, StmtKind};
 
 /// System tasks without effect on hardware.
 const IGNORED_TASKS: &[&str] = &[
@@ -49,42 +51,56 @@ impl<'a> Elaborator<'a> {
                 } else {
                     scope
                 };
-                body.iter().try_for_each(|stmt| self.execute(stmt, scope))
+                self.start_locals(items, scope)?;
+                self.sequence(body, scope)
             }
             StmtKind::Assign { target, value, blocking } => {
-                let width = self.target_width(target, scope)?;
-                let value = self.sized(value, scope, width)?;
+                let value = self.for_target(target, value, scope)?;
                 self.assign(target, value, *blocking, scope)
             }
-            StmtKind::If { condition, then, otherwise } => {
+            StmtKind::If { condition, then, otherwise, full } => {
                 let condition = self.condition(condition, scope)?;
-                let hits = Hits { conditions: vec![condition], parallel: false, complete: false };
+                let hits = Hits { conditions: vec![condition], parallel: false, complete: *full };
                 self.branch(&hits, &[&**then], otherwise.as_deref(), scope)
             }
             StmtKind::Case(case) => self.case(case, scope),
             StmtKind::For { init, condition, step, body } => {
-                self.execute(init, scope)?;
-                while self.loop_goes_on(condition, scope)? {
-                    self.execute(body, scope)?;
-                    self.execute(step, scope)?;
-                }
-                Ok(())
+                self.sequence(init, scope)?;
+                self.run_loop(
+                    condition.span,
+                    &mut |this, first| {
+                        if !first {
+                            this.sequence(step, scope)?;
+                        }
+                        this.holds(condition, scope)
+                    },
+                    &mut |this| this.execute(body, scope),
+                )
             }
-            StmtKind::While { condition, body } => {
-                while self.loop_goes_on(condition, scope)? {
-                    self.execute(body, scope)?;
-                }
-                Ok(())
-            }
+            StmtKind::While { condition, body, last } => self.run_loop(
+                condition.span,
+                &mut |this, first| Ok(*last && first || this.holds(condition, scope)?),
+                &mut |this| this.execute(body, scope),
+            ),
             StmtKind::Repeat { count, body } => {
-                for _ in 0..self.integer(count, scope)? {
-                    self.count_iteration(count.span)?;
-                    self.execute(body, scope)?;
-                }
-                Ok(())
+                let mut left = self.integer(count, scope)?;
+                self.run_loop(
+                    count.span,
+                    &mut |_, _| {
+                        left -= 1;
+                        Ok(left >= 0)
+                    },
+                    &mut |this| this.execute(body, scope),
+                )
             }
-            StmtKind::Call { task, arguments } => {
-                self.call_task(*task, arguments, scope, stmt.span)
+            StmtKind::Foreach { array, variables, body } => {
+                self.foreach(stmt, array, variables, body, scope)
+            }
+            StmtKind::Return(value) => self.return_value(value.as_ref(), scope, stmt.span),
+            StmtKind::Break => self.leave(Exit::Break, stmt.span),
+            StmtKind::Continue => self.leave(Exit::Continue, stmt.span),
+            StmtKind::Call { task, arguments, unused } => {
+                self.call_task(task, arguments, *unused, scope, stmt.span)
             }
             StmtKind::SystemCall { task } => {
                 let name = self.names.name(*task);
@@ -96,21 +112,96 @@ impl<'a> Elaborator<'a> {
         }
     }
 
-    fn count_iteration(&mut self, span: Span) -> Result<()> {
-        self.iterations += 1;
-        if self.iterations > MAX_ITERATIONS {
-            return error(span, "this loop does not end, or has too many steps");
+    fn return_value(&mut self, value: Option<&Expr>, scope: ScopeId, span: Span) -> Result<()> {
+        let Some(&result) = self.results.last() else {
+            return error(span, "`return` belongs into a function or task");
+        };
+        match (result, value) {
+            (Some(result), Some(value)) => {
+                let data_type = self.variables[result].data_type.clone();
+                let value = self.typed(value, scope, &data_type)?;
+                self.set(result, true, State { value, may: Mask::All, must: Mask::All });
+            }
+            (None, None) => {}
+            (Some(_), None) => return error(span, "a function must return a value"),
+            (None, Some(_)) => return error(span, "this has no value to return"),
         }
-        Ok(())
+        self.leave(Exit::Return, span)
     }
 
-    fn loop_goes_on(&mut self, condition: &Expr, scope: ScopeId) -> Result<bool> {
-        self.count_iteration(condition.span)?;
-        let value = self.condition(condition, scope)?;
-        match self.out.graph.constant_of(value).map(Bits::to_u64) {
-            Some(value) => Ok(value == Some(1)),
-            None => error(condition.span, "the number of steps of a loop must be constant"),
+    fn foreach(
+        &mut self,
+        stmt: &'a Stmt,
+        array: &Expr,
+        names: &[Option<(Symbol, Span)>],
+        body: &'a Stmt,
+        scope: ScopeId,
+    ) -> Result<()> {
+        let mut data_type = self.place_type(array, scope)?;
+        let key = (std::ptr::from_ref(stmt), scope);
+        let inner = match self.block_scopes.get(&key) {
+            Some(&inner) => inner,
+            None => {
+                let inner = self.add_scope(Some(scope), self.scopes[scope].path.clone());
+                self.scopes[inner].temporary = true;
+                self.block_scopes.insert(key, inner);
+                inner
+            }
+        };
+        let mut dimensions = Vec::new();
+        for name in names {
+            let (left, right) = data_type.bounds();
+            let variable = match name {
+                Some((name, span)) => Some(self.index_variable_of(*name, inner, *span)?),
+                None => None,
+            };
+            dimensions.push((left, right, variable));
+            data_type = Self::element_of(&data_type, array.span)?;
         }
+        self.for_each_index(&dimensions, body, inner)
+    }
+
+    fn index_variable_of(
+        &mut self,
+        name: Symbol,
+        scope: ScopeId,
+        span: Span,
+    ) -> Result<VariableId> {
+        if let Some(Entity::Variable(id)) = self.scopes[scope].names.get(&name) {
+            return Ok(*id);
+        }
+        let path = self.names.name(name).to_owned();
+        let mut variable = super::Variable::new(path, span, Rc::new(Type::word(32, true)));
+        variable.temporary = true;
+        self.variables.push(variable);
+        let id = self.variables.len() - 1;
+        self.declare(scope, name, Entity::Variable(id), span)?;
+        Ok(id)
+    }
+
+    /// Gives the variables that each run has anew their first values.
+    pub(super) fn start_locals(&mut self, items: &'a [Item], scope: ScopeId) -> Result<()> {
+        for item in items {
+            let ItemKind::Declaration(Declaration { direction: None, names, .. }) = &item.kind
+            else {
+                continue;
+            };
+            for name in names {
+                let Some(&Entity::Variable(id)) = self.scopes[scope].names.get(&name.name) else {
+                    continue;
+                };
+                if !self.variables[id].temporary {
+                    continue;
+                }
+                let data_type = self.variables[id].data_type.clone();
+                let value = match &name.value {
+                    Some(value) => self.typed(value, scope, &data_type)?,
+                    None => self.out.graph.constant(data_type.initial()),
+                };
+                self.set(id, true, State { value, may: Mask::All, must: Mask::All });
+            }
+        }
+        Ok(())
     }
 
     fn block_scope(&mut self, stmt: &'a Stmt, outer: ScopeId) -> Result<ScopeId> {
@@ -136,10 +227,19 @@ impl<'a> Elaborator<'a> {
                     self.declare_parameter(parameter, scope, &mut Vec::new())?;
                 }
                 ItemKind::Declaration(declaration) => {
-                    if let Some(name) = declaration.names.iter().find(|name| name.value.is_some()) {
-                        return error(name.span, "a variable here cannot have an initial value");
+                    let given = declaration.names.iter().find(|name| name.value.is_some());
+                    if let Some(name) = given
+                        && !self.scopes[scope].temporary
+                        && !declaration.automatic
+                    {
+                        let message = "a variable here needs `automatic` to have a value";
+                        return error(name.span, message);
                     }
                     self.declare_variables(declaration, scope)?;
+                }
+                ItemKind::Typedef(data_type, name) => self.declare_type(data_type, name, scope)?,
+                ItemKind::Import(package, name) => {
+                    self.import(*package, *name, scope, item.span)?;
                 }
                 _ => return error(item.span, "this cannot be declared here"),
             }

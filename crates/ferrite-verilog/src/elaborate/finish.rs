@@ -1,11 +1,21 @@
 //! Joins all drivers into the module and checks them.
 
-use ferrite_ir::{Array, Direction, Driver, Port, Wire, WireId};
+use ferrite_ir::{Array, Direction, Driver, Port, Value, Wire, WireId};
 
+use super::types::Type;
 use super::{Drive, Elaborator, Entity, ScopeId, Variable, VariableId};
 use crate::syntax::tree::{ModuleTree, PortDirection};
 
 impl Variable {
+    /// The type of one element.
+    fn element(&self) -> &Type {
+        let mut element = &self.data_type;
+        while let Some((_, _, inner)) = element.unpacked() {
+            element = inner;
+        }
+        element
+    }
+
     /// The name of a bit in the source, as `memory[3][7]`.
     pub(super) fn bit_name(&self, bit: u32) -> String {
         let mut name = self.name.clone();
@@ -21,7 +31,8 @@ impl Variable {
         }
         if self.width > 1 {
             let at = i64::from(bit % self.width);
-            let index = if self.left >= self.right { self.right + at } else { self.right - at };
+            let (left, right) = self.element().bit_range();
+            let index = if left >= right { right + at } else { right - at };
             name.push_str(&format!("[{index}]"));
         }
         name
@@ -58,22 +69,39 @@ impl Elaborator<'_> {
             let input = self.variables[id].direction == Some(PortDirection::Input);
             let value = if input {
                 let value = self.out.graph.input(number as u32, width);
+                let value = self.reorder(value, &self.variables[id].data_type.clone());
                 self.drive_all(id, value, *span);
                 None
             } else {
                 self.variables[id].read = true;
-                Some(self.wire(id))
+                let value = self.wire(id);
+                Some(self.reorder(value, &self.variables[id].data_type.clone()))
             };
-            let variable = &self.variables[id];
+            let (left, right) = self.variables[id].data_type.bit_range();
             self.out.ports.push(Port {
                 name: self.names.name(*name).to_owned(),
                 direction: if input { Direction::Input } else { Direction::Output },
                 width,
-                offset: variable.left.min(variable.right),
-                ascending: variable.left < variable.right,
+                offset: left.min(right),
+                ascending: left < right,
                 value,
             });
         }
+    }
+
+    /// Turns the elements of an array at a port around, whose first one is the highest part of the
+    /// port, as in a bit-stream. Inside, the one with the lowest index has the lowest bits.
+    fn reorder(&mut self, value: Value, data_type: &Type) -> Value {
+        let Some((left, right, element)) = data_type.unpacked() else { return value };
+        let mut parts = Vec::new();
+        for at in 0..=left.abs_diff(right) as u32 {
+            let part = self.out.graph.slice(value, at * element.width, element.width);
+            parts.push(self.reorder(part, element));
+        }
+        if left < right {
+            parts.reverse();
+        }
+        self.out.graph.concat(&parts)
     }
 
     /// Reports bits that a combinational procedure would have to remember.

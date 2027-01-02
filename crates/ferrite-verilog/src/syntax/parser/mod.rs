@@ -4,12 +4,13 @@ mod expression;
 mod item;
 mod module;
 mod statement;
+mod types;
 
 use ferrite_base::{Diagnostic, Diagnostics, Interner, Span, Symbol};
 
 use super::keyword as kw;
 use super::token::{Token, TokenKind, p};
-use super::tree::ModuleTree;
+use super::tree::Design;
 
 /// Nesting of expressions, statements and blocks. Each level takes stack in later steps too.
 pub(crate) const MAX_DEPTH: u32 = 400;
@@ -18,26 +19,19 @@ const MAX_ERRORS: usize = 50;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 
-/// Parses all modules. Problems inside one item do not hide those in the next.
-pub(crate) fn parse(
-    tokens: &[Token],
-    names: &mut Interner,
-    problems: &mut Diagnostics,
-) -> Vec<ModuleTree> {
+/// Parses all modules and packages. Problems inside one item do not hide those in the next.
+pub(crate) fn parse(tokens: &[Token], names: &mut Interner, problems: &mut Diagnostics) -> Design {
     let mut parser =
         Parser { tokens, at: 0, names, problems, depth: 0, implicit_wires: true, blocks: 0 };
-    let mut modules = Vec::new();
+    let mut design = Design::default();
     while !matches!(parser.kind(), TokenKind::End) && !parser.gave_up() {
-        match parser.design_unit() {
-            Ok(module) => modules.extend(module),
-            Err(problem) => {
-                parser.problems.push(problem);
-                parser.skip_to(&[kw::ENDMODULE]);
-                parser.take_keyword(kw::ENDMODULE);
-            }
+        if let Err(problem) = parser.design_unit(&mut design) {
+            parser.problems.push(problem);
+            parser.skip_to(&[kw::ENDMODULE, kw::ENDPACKAGE]);
+            parser.advance();
         }
     }
-    modules
+    design
 }
 
 /// The attributes that change what a design means.
@@ -125,13 +119,9 @@ impl Parser<'_> {
             }
             TokenKind::Decimal(_) | TokenKind::Based { .. } | TokenKind::Real => "a number".into(),
             TokenKind::Text(_) => "a text".into(),
-            TokenKind::Punct(punct) => {
-                let bytes = punct.0.to_be_bytes();
-                let text: String =
-                    bytes.iter().filter(|b| **b != 0).map(|&b| char::from(b)).collect();
-                format!("`{text}`")
-            }
-            TokenKind::Directive(_) | TokenKind::Newline => "a directive".into(),
+            TokenKind::Fill(digit) => format!("`'{}`", char::from(digit)),
+            TokenKind::Punct(punct) => format!("`{}`", punct.text()),
+            TokenKind::Directive(_) | TokenKind::Quote | TokenKind::Newline => "a directive".into(),
             TokenKind::End => "the end of the source".into(),
         }
     }

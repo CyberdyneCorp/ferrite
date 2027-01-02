@@ -42,9 +42,11 @@ def quality(netlist, liberty, top):
     # Yosys only knows the paths through its own cells.
     command += "" if liberty else "ltp -noff"
     text = subprocess.run(["yosys", "-p", command], capture_output=True, text=True, check=True).stdout
-    found = {"cells": int(re.search(r"Number of cells: +(\d+)", text).group(1))}
-    luts = re.search(r"\$lut +(\d+)", text)
-    found["luts"] = int(luts.group(1)) if luts else None
+    # Versions of Yosys of 2025 and later write the numbers first.
+    cells = re.search(r"Number of cells: +(\d+)|^ +(\d+)(?: +[\d.E+]+)? cells$", text, re.M)
+    found = {"cells": int(cells.group(1) or cells.group(2))}
+    luts = re.search(r"\$lut +(\d+)|(\d+) +\$lut", text)
+    found["luts"] = int(luts.group(1) or luts.group(2)) if luts else None
     area = re.search(r"Chip area for .*: +([\d.]+)", text)
     found["area"] = float(area.group(1)) if area else None
     depth = re.search(r"Longest topological path in .* \(length=(\d+)\)", text)
@@ -76,17 +78,18 @@ def main():
         for pattern in options.dont_use:
             target += ["--dont-use", pattern]
         ferrite = [ROOT / "target/release/ferrite", "synth", "-q", design, "--top", options.top,
-                   "-o", ours, *target]
+                   "-o", ours, "-I", design.parent, *target]
+        reader = f"read_slang --top {options.top} -I {design.parent}" if design.suffix == ".sv" else "read_verilog"
         if liberty:
             unused = " ".join(f"-dont_use {pattern}" for pattern in options.dont_use)
             # With a driving cell and a load, ABC also adds buffers and chooses strengths.
             constraints = pathlib.Path(folder) / "abc.constr"
             constraints.write_text(f"set_driving_cell {options.driver}\nset_load {sta.LOAD * 1000}\n")
-            script = (f"read_verilog {design}; synth -flatten -top {options.top}; "
+            script = (f"{reader} {design}; synth -flatten -top {options.top}; "
                       f"dfflibmap -liberty {liberty} {unused}; abc -liberty {liberty} {unused} -constr {constraints}; "
                       f"opt_clean; write_verilog -noattr {theirs}")
         else:
-            script = (f"read_verilog {design}; synth -flatten -top {options.top} "
+            script = (f"{reader} {design}; synth -flatten -top {options.top} "
                       f"-lut {options.lut}; write_json {theirs}")
         commands = {"Ferrite": ferrite, "Yosys": ["yosys", "-q", "-p", script]}
         runs = [{name: measure(command) for name, command in commands.items()}

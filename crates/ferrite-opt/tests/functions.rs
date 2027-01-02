@@ -109,13 +109,15 @@ proptest! {
         outputs in prop::collection::vec(any::<u32>(), 1..6),
         cycles in prop::collection::vec(any::<[u64; INPUTS]>(), 1..12),
         leaves in 2..=6_usize,
+        cuts in 0..=8_usize,
+        cone in 0..=8_usize,
     ) {
         let network = build(&gates, &flops, &outputs);
         let expected = run(&network, &cycles);
         let smaller = remove_registers(&network);
         prop_assert_eq!(&run(&smaller, &cycles), &expected);
         prop_assert!(smaller.flops.len() <= network.flops.len());
-        let rewritten = rewrite(&network, RewriteLimits { leaves, cuts: 8 });
+        let rewritten = rewrite(&network, RewriteLimits { leaves, cuts, cone });
         prop_assert_eq!(&run(&rewritten, &cycles), &expected);
         prop_assert!(rewritten.depth() <= network.depth());
         prop_assert!(live_gates(&rewritten) <= live_gates(&network));
@@ -166,6 +168,20 @@ fn long_chains_are_no_problem() {
         lit = aig.and(lit, inputs[at * 7 % 64].flip(at % 3 == 0)).flip(at % 2 == 0);
     }
     let chain = network(aig, inputs, vec![lit], Vec::new());
-    let rewritten = rewrite(&chain, RewriteLimits { leaves: 4, cuts: 8 });
+    let rewritten = rewrite(&chain, RewriteLimits { leaves: 4, cuts: 8, cone: 10 });
     assert!(rewritten.depth() <= chain.depth());
+}
+
+/// Regression: without cuts, a node never counted as done, and the search took exponential time.
+#[test]
+fn sums_alone_take_little_time() {
+    let mut aig = Aig::default();
+    let inputs: Vec<Lit> = (0..8).map(|_| aig.add_input()).collect();
+    let mut row = inputs.clone();
+    for _ in 0..40 {
+        row = (0..8).map(|at| aig.and(row[at], !row[(at + 1) % 8])).map(|lit| !lit).collect();
+    }
+    let mesh = network(aig, inputs, row, Vec::new());
+    let rewritten = rewrite(&mesh, RewriteLimits { leaves: 4, cuts: 0, cone: 8 });
+    assert!(live_gates(&rewritten) <= live_gates(&mesh));
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Downloads the designs and libraries that tests use but the repository does not store."""
 
+import concurrent.futures
 import hashlib
 import pathlib
 import sys
@@ -30,17 +31,42 @@ BIRISCV_FILES = """biriscv_defs biriscv_alu biriscv_csr biriscv_csr_regfile biri
     biriscv_xilinx_2r1w riscv_core""".split()
 BIRISCV_SUM = "c7f05edb1718d83fbc5e18d33e38a5abd328676b82815c83585a940240ffab2e"
 
+# The core of Ibex, in SystemVerilog. Headers and packages come first. Only its own recipe asks for it.
+IBEX = "https://raw.githubusercontent.com/lowRISC/ibex/8dab66b514ab57f9705cfbaaf70d272fa27c58cc/"
+IBEX_FOLDERS = {
+    "vendor/lowrisc_ip/dv/sv/dv_utils/": "dv_fcov_macros.svh",
+    "vendor/lowrisc_ip/ip/prim/rtl/": """prim_assert.sv prim_assert_dummy_macros.svh
+        prim_assert_sec_cm.svh prim_flop_macros.sv prim_mubi_pkg.sv prim_secded_pkg.sv
+        prim_cipher_pkg.sv prim_count_pkg.sv prim_util_pkg.sv prim_lfsr.sv
+        prim_secded_inv_28_22_dec.sv prim_secded_inv_28_22_enc.sv prim_secded_inv_39_32_dec.sv
+        prim_secded_inv_39_32_enc.sv prim_secded_inv_64_57_dec.sv prim_secded_inv_64_57_enc.sv""",
+    "vendor/lowrisc_ip/ip/prim_generic/rtl/": "prim_ram_1p_pkg.sv prim_buf.sv prim_flop.sv",
+    "rtl/": """ibex_pkg.sv ibex_cheriot_pkg.sv ibex_alu.sv ibex_branch_predict.sv ibex_cheriot_ex.sv
+        ibex_compressed_decoder.sv ibex_controller.sv ibex_core.sv ibex_counter.sv
+        ibex_cs_registers.sv ibex_csr.sv ibex_decoder.sv ibex_dummy_instr.sv ibex_ex_block.sv
+        ibex_fetch_fifo.sv ibex_icache.sv ibex_id_stage.sv ibex_if_stage.sv ibex_load_store_unit.sv
+        ibex_multdiv_fast.sv ibex_multdiv_slow.sv ibex_pmp.sv ibex_prefetch_buffer.sv
+        ibex_wb_stage.sv""",
+}
+IBEX_SUM = "cfb910b8acff863383ad6e26821c025ed42f36aa0ec3d0d731dd075c49a7dbaa"
+
 
 def download(urls, wanted):
     """The contents of files, one after the other, if their checksum is right."""
-    data = b""
-    for url in urls:
-        with urllib.request.urlopen(url, timeout=60) as answer:
-            data += answer.read()
+    data = b"".join(map(read, urls))
+    check(data, wanted, urls[0])
+    return data
+
+
+def read(url):
+    with urllib.request.urlopen(url, timeout=60) as answer:
+        return answer.read()
+
+
+def check(data, wanted, name):
     found = hashlib.sha256(data).hexdigest()
     if found != wanted:
-        sys.exit(f"{urls[0]}: the checksum is {found}, not {wanted}")
-    return data
+        sys.exit(f"{name}: the checksum is {found}, not {wanted}")
 
 
 def fetch_biriscv(folder):
@@ -51,6 +77,31 @@ def fetch_biriscv(folder):
         lines = data.splitlines(keepends=True)
         path.write_bytes(b"".join(line for line in lines if not line.lstrip().startswith(b"`include")))
         print("fetched riscv_core.v")
+
+
+def fetch_ibex(folder):
+    """Writes the files of the core as they are, and two that include them: `ibex.sv`, and
+    `ibex_slow_multiplier.sv`, whose multiplier is small enough for a complete proof."""
+    folder /= "ibex"
+    if (folder / "ibex_slow_multiplier.sv").exists():
+        return
+    files = {name: f"{IBEX}{place}{name}" for place, names in IBEX_FOLDERS.items()
+             for name in names.split()}
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        texts = dict(zip(files, pool.map(read, files.values())))
+    check(b"".join(texts.values()), IBEX_SUM, IBEX)
+    folder.mkdir(exist_ok=True)
+    for name, text in texts.items():
+        (folder / name).write_bytes(text)
+    sources = [name for name in files if not name.endswith(("macros.sv", "assert.sv", ".svh"))]
+    sources.sort(key=lambda name: not name.endswith("_pkg.sv"))
+    includes = "".join(f'`include "{name}"\n' for name in sources)
+    start = "// top: ibex_core\n`define SYNTHESIS\n"
+    core = texts["ibex_core.sv"].decode().replace("= RV32MFast", "= RV32MSlow", 1)
+    (folder / "ibex.sv").write_text(start + includes)
+    (folder / "ibex_slow_multiplier.sv").write_text(
+        start + includes.replace('`include "ibex_core.sv"\n', core))
+    print("fetched ibex")
 
 
 def main():
@@ -64,6 +115,8 @@ def main():
         print(f"fetched {name}")
     if "biriscv" in sys.argv[1:]:
         fetch_biriscv(folder)
+    if "ibex" in sys.argv[1:]:
+        fetch_ibex(folder)
 
 
 if __name__ == "__main__":

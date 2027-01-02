@@ -4,9 +4,14 @@ use std::sync::Arc;
 
 use ferrite_base::{Diagnostic, Interner, Span};
 
-use super::keyword::is_keyword;
+use super::keyword::{self, is_keyword};
 use super::token::{Punct, Token, TokenKind, p};
 
+/// Punctuation that only SystemVerilog has, the longest first.
+const SYSTEM_PUNCTS: &[&str] = &[
+    "<<<=", ">>>=", "<<=", ">>=", "==?", "!=?", "<->", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+    "^=", "++", "--", "::", "'{",
+];
 /// Punctuation with more than one character, the longest first.
 const LONG_PUNCTS: &[&str] = &[
     "<<<", ">>>", "===", "!==", "&&&", "<<", ">>", "==", "!=", "<=", ">=", "&&", "||", "~&", "~|",
@@ -17,15 +22,21 @@ pub(crate) struct Lexer {
     text: Arc<str>,
     base: u32,
     at: usize,
+    /// Whether the text is SystemVerilog.
+    system: bool,
 }
 
 fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
 }
 
+fn is_fill(byte: u8) -> bool {
+    matches!(byte, b'0' | b'1' | b'x' | b'X' | b'z' | b'Z')
+}
+
 impl Lexer {
-    pub(crate) fn new(text: Arc<str>, base: u32) -> Self {
-        Self { text, base, at: 0 }
+    pub(crate) fn new(text: Arc<str>, base: u32, system: bool) -> Self {
+        Self { text, base, at: 0, system }
     }
 
     fn peek(&self, ahead: usize) -> u8 {
@@ -84,13 +95,20 @@ impl Lexer {
             _ if start >= self.text.len() => TokenKind::End,
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let symbol = self.word(names);
-                if is_keyword(symbol) {
-                    TokenKind::Keyword(symbol)
+                if is_keyword(symbol, self.system) {
+                    // In SystemVerilog both words mean the same.
+                    let same = self.system && symbol == keyword::REG;
+                    TokenKind::Keyword(if same { keyword::LOGIC } else { symbol })
                 } else {
                     TokenKind::Name(symbol)
                 }
             }
             b'0'..=b'9' => self.decimal(names),
+            b'\'' if self.system && matches!(self.peek(1), b'(' | b'{') => self.punct()?,
+            b'\'' if self.system && is_fill(self.peek(1)) => {
+                self.at += 2;
+                TokenKind::Fill(self.text.as_bytes()[self.at - 1].to_ascii_lowercase())
+            }
             b'\'' => self.based(names)?,
             b'"' => self.string(names)?,
             b'\\' => {
@@ -99,6 +117,14 @@ impl Lexer {
                 TokenKind::Name(names.intern(&self.text[range]))
             }
             b'$' if is_word(self.peek(1)) => TokenKind::System(self.word(names)),
+            b'`' if self.peek(1) == b'`' => {
+                self.at += 2;
+                TokenKind::Punct(p("``"))
+            }
+            b'`' if self.peek(1) == b'"' => {
+                self.at += 2;
+                TokenKind::Quote
+            }
             b'`' => {
                 self.at += 1;
                 TokenKind::Directive(self.word(names))
@@ -195,7 +221,8 @@ impl Lexer {
     fn punct(&mut self) -> Result<TokenKind, Diagnostic> {
         let start = self.at;
         let rest = &self.text[start..];
-        if let Some(text) = LONG_PUNCTS.iter().find(|text| rest.starts_with(**text)) {
+        let system: &[&str] = if self.system { SYSTEM_PUNCTS } else { &[] };
+        if let Some(text) = system.iter().chain(LONG_PUNCTS).find(|text| rest.starts_with(**text)) {
             self.at += text.len();
             return Ok(TokenKind::Punct(p(text)));
         }

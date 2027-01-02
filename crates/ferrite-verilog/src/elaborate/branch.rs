@@ -22,20 +22,20 @@ pub(super) struct Hits {
 }
 
 /// A constant pattern: the bits that matter, and their values.
-struct Pattern {
+pub(super) struct Pattern {
     care: Bits,
     value: Bits,
 }
 
 impl Pattern {
-    fn new(kind: CaseKind, bits: &Bits) -> Self {
+    pub(super) fn new(kind: CaseKind, bits: &Bits) -> Self {
         let mut care = Bits::ones(bits.width());
         let mut value = Bits::zero(bits.width());
         for at in 0..bits.width() {
             let any = match kind {
                 CaseKind::Plain => false,
                 CaseKind::Z => bits.is_z(at),
-                CaseKind::X => bits.get(at).is_none(),
+                CaseKind::X | CaseKind::Inside => bits.get(at).is_none(),
             };
             if any {
                 care.set(at, Some(false));
@@ -64,6 +64,13 @@ impl<'a> Elaborator<'a> {
         arms: &[&[Expr]],
         scope: ScopeId,
     ) -> Result<Hits> {
+        if kind == CaseKind::Inside {
+            let mut conditions = Vec::with_capacity(arms.len());
+            for list in arms {
+                conditions.push(self.is_inside(subject, list, scope)?);
+            }
+            return Ok(Hits { conditions, parallel: false, complete: false });
+        }
         let (own_width, mut signed) = self.type_of(subject, scope)?;
         let mut width = own_width;
         for pattern in arms.iter().copied().flatten() {
@@ -101,7 +108,7 @@ impl<'a> Elaborator<'a> {
         Ok(Hits { conditions, parallel, complete })
     }
 
-    fn match_constant(&mut self, subject: Value, pattern: &Pattern) -> Value {
+    pub(super) fn match_constant(&mut self, subject: Value, pattern: &Pattern) -> Value {
         let graph = &mut self.out.graph;
         if pattern.is_impossible() {
             return graph.number(1, 0);
@@ -180,7 +187,7 @@ impl<'a> Elaborator<'a> {
         Ok(self.layers.pop().unwrap_or_default())
     }
 
-    fn join(
+    pub(super) fn join(
         &mut self,
         arms: &[(Value, Layer)],
         default: Option<&Layer>,

@@ -16,8 +16,8 @@ target/release/ferrite synth cpu.v --top cpu --lut 4 -o cpu.json
 target/release/ferrite tui cpu.v --top cpu      # run, compare and run again in the terminal
 ```
 
-- [User guide](docs/user-guide.md): options, supported Verilog and VHDL, differences from Yosys
-- [Roadmap](docs/roadmap.md): WebGPU, better quality, FPGA families, SystemVerilog, VHDL
+- [User guide](docs/user-guide.md): options, supported Verilog, SystemVerilog and VHDL, differences from Yosys
+- [Roadmap](docs/roadmap.md): better circuits, FPGA families, mixed languages, huge designs
 - [Specifications](openspec/specs), and the [changes](openspec/changes/archive) that led to them with their designs
 
 To work on Ferrite, run `just ci`. It needs Yosys, ABC, Icarus Verilog and OpenSpec, and for VHDL the GHDL plugin of
