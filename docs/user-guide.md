@@ -22,7 +22,8 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | `--lut K`, `--fpga NAME` or `--liberty FILE` | What to map to. One of them is required. FPGAs are `ice40`, `ice40up` and `ecp5` |
 | `--dont-use PATTERN` | Leaves out cells by name. `*` stands for any text. May be repeated |
 | `-o FILE` | Netlist. The ending `.json` or `.v` decides the format; LUTs and FPGAs need `.json` |
-| `--stats FILE` | Cell counts, area, depth and the time of each step, as JSON |
+| `--stats FILE` | Cell counts, area, depth, longest path and the time of each step, as JSON |
+| `--output-load PF` | Load of each output in picofarads, for the longest path. Default: four small inverters |
 | `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
 | `--no-sweep` | Does not look for equal logic. Faster, but the result is usually larger |
 | `--threads N` | Threads for simulation. Default: all, or fewer if they would need more than 1 GiB |
@@ -39,6 +40,18 @@ graphics library prints a panic message first, which can be ignored. For most de
 faster, as [opening a GPU takes longer](performance.md#when-a-gpu-helps) than the whole synthesis. GPUs
 are used through Vulkan, Metal or Direct3D 12. `cargo build --release -p ferrite-cli
 --no-default-features` leaves this out, with all its dependencies.
+
+## Clock of a library netlist
+
+If the Liberty file has delays, Ferrite prints the shortest clock period that the cells allow:
+
+```
+Longest path: 7.710 ns, or 130 MHz, from cpu_state[5] to count_instr[2]
+```
+
+`--stats` lists every cell on that path. This is an estimate before placement, with the wire load of the library. All
+flip-flops count as if they used the same clock edge. Ferrite also says how many cells drive more than they
+may. It does not add buffers or stronger cells yet, so a later tool must do so.
 
 ## iCE40 FPGAs
 
@@ -177,6 +190,9 @@ source, and then that the proof fails for netlists with one wrong cell. To prove
 ```sh
 python3 tools/equiv.py cpu.v --lut 4 --fpga --liberty
 ```
+
+`python3 tools/sta.py` compares the longest path with [OpenSTA](https://github.com/The-OpenROAD-Project/OpenSTA). It needs
+the sky130 library from `just external`, and the program `sta` in the path or in the variable `STA`.
 
 Registers keep their names, so the proof compares the logic between them. For registers that Ferrite
 removed, it proves that they always had one value or did not matter. It needs one source file

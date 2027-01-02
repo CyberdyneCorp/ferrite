@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use ferrite_synth::count_cells;
+use ferrite_synth::{CellKind, Net, Netlist, TimingReport, count_cells};
 use serde_json::json;
 
 use crate::job::{Event, Fpga, Job, Outcome, Target, write, write_netlist};
@@ -67,6 +67,7 @@ fn statistics(outcome: &Outcome) -> String {
         "cell_count": netlist.cells.len(),
         "area": netlist.area,
         "depth": netlist.depth,
+        "timing": result.timing.as_ref().map(|timing| timing_of(netlist, timing)),
         "and_gates": result.ands,
         "and_depth": result.and_depth,
         "sweep": result.sweep.map(|sweep| json!({
@@ -78,6 +79,62 @@ fn statistics(outcome: &Outcome) -> String {
         "milliseconds": times,
     });
     format!("{value:#}\n")
+}
+
+/// The names of the signals at both ends of the longest path.
+fn ends(netlist: &Netlist, timing: &TimingReport) -> (String, String) {
+    let first = timing.path.first().map(|step| name_of(netlist, step.wire));
+    let end = timing.end.map(|cell| match &netlist.cells[cell].kind {
+        // The name of a register is that of its output.
+        CellKind::Library { output: (_, Net::Wire(wire)), .. } => name_of(netlist, *wire),
+        _ => netlist.cells[cell].name.clone(),
+    });
+    let last = timing.path.last().map(|step| name_of(netlist, step.wire));
+    (first.unwrap_or_default(), end.or(last).unwrap_or_default())
+}
+
+/// The name of a wire in the source, or its number.
+fn name_of(netlist: &Netlist, wire: u32) -> String {
+    let wire = Net::Wire(wire);
+    if let Some((name, _)) = netlist.names.iter().find(|(_, net)| *net == wire) {
+        return name.clone();
+    }
+    for port in &netlist.ports {
+        if let Some(bit) = port.bits.iter().position(|bit| *bit == wire) {
+            return match port.bits.len() {
+                1 => port.name.clone(),
+                _ => format!("{}, bit {bit}", port.name),
+            };
+        }
+    }
+    format!("{wire:?}")
+}
+
+fn timing_of(netlist: &Netlist, timing: &TimingReport) -> serde_json::Value {
+    let (start, end) = ends(netlist, timing);
+    let path = timing.path.iter().map(|step| {
+        let cell = step.cell.map(|cell| match &netlist.cells[cell].kind {
+            CellKind::Library { cell, .. } => cell.to_string(),
+            _ => String::new(),
+        });
+        json!({
+            "cell": cell,
+            "rising": step.rising,
+            "time": step.time,
+            "slope": step.slope,
+            "load": step.load,
+        })
+    });
+    let path: Vec<_> = path.collect();
+    json!({
+        "period": timing.period,
+        "setup": timing.setup,
+        "from": start,
+        "to": end,
+        "overloaded": timing.overloaded,
+        "output_load": timing.conditions.output_load,
+        "path": path,
+    })
 }
 
 fn report(outcome: &Outcome) -> std::io::Result<()> {
@@ -96,6 +153,18 @@ fn report(outcome: &Outcome) -> std::io::Result<()> {
     }
     if netlist.area > 0.0 {
         writeln!(out, "  {:>8.1}  area", netlist.area)?;
+    }
+    if let Some(timing) = &result.timing {
+        let (start, end) = ends(netlist, timing);
+        writeln!(
+            out,
+            "Longest path: {:.3} ns, or {:.0} MHz, from {start} to {end}",
+            timing.period,
+            1e3 / timing.period
+        )?;
+        if timing.overloaded > 0 {
+            writeln!(out, "{} cells have a larger load than they may", timing.overloaded)?;
+        }
     }
     if let Some(sweep) = result.sweep {
         writeln!(

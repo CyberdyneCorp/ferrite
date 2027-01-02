@@ -21,25 +21,45 @@ impl std::error::Error for LibertyError {}
 
 /// `kind(name) { ... }`
 #[derive(Debug, Default)]
-pub(crate) struct Group {
-    pub(crate) kind: String,
-    pub(crate) names: Vec<String>,
-    pub(crate) attributes: Vec<(String, String)>,
-    pub(crate) groups: Vec<Group>,
+pub(crate) struct Group<'a> {
+    pub(crate) kind: &'a str,
+    pub(crate) names: Vec<&'a str>,
+    pub(crate) attributes: Vec<(&'a str, &'a str)>,
+    pub(crate) groups: Vec<Group<'a>>,
 }
 
-impl Group {
-    pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
-        self.attributes.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+impl<'a> Group<'a> {
+    pub(crate) fn attribute(&self, name: &str) -> Option<&'a str> {
+        self.attributes.iter().find(|(key, _)| *key == name).map(|(_, value)| *value)
     }
 
-    pub(crate) fn groups_of<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Group> {
+    pub(crate) fn groups_of<'b>(&'b self, kind: &'b str) -> impl Iterator<Item = &'b Group<'a>> {
         self.groups.iter().filter(move |group| group.kind == kind)
     }
 }
 
 /// Groups that mapping reads. Others are skipped without storing them.
-const KINDS: &[&str] = &["library", "cell", "pin", "ff", "latch", "statetable", "ff_bank", "bus"];
+const KINDS: &[&str] = &[
+    "library",
+    "cell",
+    "pin",
+    "ff",
+    "latch",
+    "statetable",
+    "ff_bank",
+    "bus",
+    "timing",
+    "cell_rise",
+    "cell_fall",
+    "rise_transition",
+    "fall_transition",
+    "rise_constraint",
+    "fall_constraint",
+    "lu_table_template",
+    "wire_load",
+];
+/// Attributes with values in parentheses that timing reads. They are kept as they are in the file.
+const LISTS: &[&str] = &["index_1", "index_2", "values", "capacitive_load_unit", "fanout_length"];
 /// Groups inside groups.
 const MAX_DEPTH: usize = 32;
 
@@ -105,7 +125,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads the outermost group.
-    pub(crate) fn file(&mut self) -> Result<Group, LibertyError> {
+    pub(crate) fn file(&mut self) -> Result<Group<'a>, LibertyError> {
         let mut outer = Group::default();
         self.entry(&mut outer, 0)?;
         match outer.groups.pop() {
@@ -114,20 +134,28 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn entry(&mut self, group: &mut Group, depth: usize) -> Result<(), LibertyError> {
+    fn entry(&mut self, group: &mut Group<'a>, depth: usize) -> Result<(), LibertyError> {
         let name = self.word()?;
         if self.take(b':') {
             let value = self.value()?;
-            group.attributes.push((name.to_owned(), value));
+            group.attributes.push((name, value));
             return Ok(());
         }
         if !self.take(b'(') {
             return self.fail(format!("expected `:` or `(` after `{name}`"));
         }
+        if LISTS.contains(&name) {
+            let rest = &self.text[self.at..];
+            let Some(len) = rest.find(')') else { return self.fail("expected `)`") };
+            group.attributes.push((name, &rest[..len]));
+            self.at += len + 1;
+            self.take(b';');
+            return Ok(());
+        }
         let mut names = Vec::new();
         while !self.take(b')') {
             if !self.take(b',') {
-                names.push(self.word()?.to_owned());
+                names.push(self.word()?);
             }
         }
         if !self.take(b'{') {
@@ -140,7 +168,7 @@ impl<'a> Reader<'a> {
         if depth >= MAX_DEPTH {
             return self.fail("groups are nested too deeply");
         }
-        let mut inner = Group { kind: name.to_owned(), names, ..Group::default() };
+        let mut inner = Group { kind: name, names, ..Group::default() };
         while !self.take(b'}') {
             if self.peek() == 0 {
                 return self.fail("the end of a group is missing");
@@ -154,9 +182,9 @@ impl<'a> Reader<'a> {
     }
 
     /// A value up to the semicolon or the end of the line, as some files have expressions there.
-    fn value(&mut self) -> Result<String, LibertyError> {
+    fn value(&mut self) -> Result<&'a str, LibertyError> {
         if self.peek() == b'"' {
-            let value = self.word()?.to_owned();
+            let value = self.word()?;
             self.take(b';');
             return Ok(value);
         }
@@ -164,7 +192,7 @@ impl<'a> Reader<'a> {
         let len = rest.find([';', '\n', '}']).unwrap_or(rest.len());
         self.at += len;
         self.take(b';');
-        Ok(rest[..len].trim().to_owned())
+        Ok(rest[..len].trim())
     }
 
     fn skip_group(&mut self) -> Result<(), LibertyError> {

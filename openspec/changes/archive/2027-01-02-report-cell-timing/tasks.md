@@ -1,0 +1,4 @@
+- [x] 1.1 Read timing data from Liberty files
+- [x] 1.2 Longest path, and number of cells with too much load
+- [x] 1.3 Output of `ferrite synth` and `--output-load`
+- [x] 1.4 Comparison with OpenSTA, tests and documentation

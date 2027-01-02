@@ -4,7 +4,8 @@
 The tools run in turns on one processor core, and the fastest run of each counts, so that other load
 on the machine favors neither. Both use one core at a time anyway, and processors with fast and slow
 cores would give random results. Yosys reads the results of both tools
-and measures them in the same way, so neither tool is trusted with its own numbers.
+and measures them in the same way, so neither tool is trusted with its own numbers. OpenSTA measures the
+longest path through the cells of a library, if sta.py finds it.
 """
 
 import argparse
@@ -15,6 +16,8 @@ import re
 import subprocess
 import tempfile
 import time
+
+import sta
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -31,7 +34,7 @@ def measure(command):
     return seconds, usage.ru_maxrss / 1024
 
 
-def quality(netlist, liberty):
+def quality(netlist, liberty, top):
     library = f"read_liberty -lib {liberty}; " if liberty else ""
     reader = "read_verilog" if netlist.suffix == ".v" else "read_json"
     area = f"-liberty {liberty}" if liberty else ""
@@ -46,6 +49,10 @@ def quality(netlist, liberty):
     found["area"] = float(area.group(1)) if area else None
     depth = re.search(r"Longest topological path in .* \(length=(\d+)\)", text)
     found["depth"] = int(depth.group(1)) if depth else None
+    found["period"] = None
+    if liberty and sta.program():
+        period = sta.period(netlist, top, liberty)
+        found["period"] = period and f"{period:.2f} ns"
     return found
 
 
@@ -81,15 +88,16 @@ def main():
         runs = [{name: measure(command) for name, command in commands.items()}
                 for _ in range(options.runs)]
         netlists = {"Ferrite": ours, "Yosys": theirs}
-        rows = {name: (min(run[name] for run in runs), quality(netlists[name], liberty))
+        rows = {name: (min(run[name] for run in runs), quality(netlists[name], liberty, options.top))
                 for name in commands}
     version = subprocess.run(["yosys", "-V"], capture_output=True, text=True).stdout.split("(")[0]
     model = re.search(r"model name\s*: (.*)", pathlib.Path("/proc/cpuinfo").read_text())
     print(f"{design.name}, {liberty.stem if liberty else f'LUT{options.lut}'}; {version.strip()}; "
           f"{model.group(1) if model else platform.machine()}")
-    print("| Tool | Time | Memory | Cells | LUTs | Area | Depth |\n|---|---|---|---|---|---|---|")
+    print("| Tool | Time | Memory | Cells | LUTs | Area | Depth | Longest path |\n|---|---|---|---|---|---|---|---|")
     for name, ((seconds, memory), found) in rows.items():
-        cells = [found["cells"], found["luts"], found["area"], found["depth"]]
+        cells = [found["cells"], found["luts"], found["area"], found["depth"],
+                 found["period"]]
         text = " | ".join("" if value is None else str(value) for value in cells)
         print(f"| {name} | {seconds:.3f} s | {memory:.0f} MB | {text} |")
     print(f"Ferrite is {rows['Yosys'][0][0] / rows['Ferrite'][0][0]:.0f} times as fast.")

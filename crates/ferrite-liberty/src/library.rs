@@ -1,8 +1,11 @@
 //! Cells that the mapper can use.
 
+use std::collections::BTreeMap;
+
 use crate::LibertyError;
 use crate::function::truth_table;
 use crate::syntax::{Group, Reader};
+use crate::timing::{CellTiming, Units, WireLoad};
 
 /// A cell with one output and no memory.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +54,10 @@ pub struct Library {
     pub gates: Vec<Gate>,
     /// Flip-flops.
     pub flip_flops: Vec<FlipFlop>,
+    /// How long the gates and flip-flops take, by name. Cells without such data are missing.
+    pub timing: BTreeMap<String, CellTiming>,
+    /// What wires add to a load, if the library says so.
+    pub wires: Option<WireLoad>,
 }
 
 impl Library {
@@ -62,13 +69,21 @@ impl Library {
     /// When the text is not in the Liberty format.
     pub fn parse(text: &str, exclude: &dyn Fn(&str) -> bool) -> Result<Self, LibertyError> {
         let group = Reader::new(text).file()?;
-        let name = group.names.first().cloned().unwrap_or_default();
+        let name = group.names.first().map(|&name| name.to_owned()).unwrap_or_default();
         let mut library = Self { name, ..Self::default() };
+        let units = Units::new(&group);
+        library.wires = WireLoad::of(&group, units);
         for cell in group.groups_of("cell") {
             let Some(name) = cell.names.first() else { continue };
             let forbidden = cell.attribute("dont_use").is_some_and(|value| value == "true");
             if !forbidden && !exclude(name) {
+                let known = library.gates.len() + library.flip_flops.len();
                 library.add_cell(name, cell);
+                if library.gates.len() + library.flip_flops.len() > known
+                    && let Some(timing) = CellTiming::of(cell, &group, units)
+                {
+                    library.timing.insert((*name).to_owned(), timing);
+                }
             }
         }
         Ok(library)
@@ -77,7 +92,7 @@ impl Library {
     fn add_cell(&mut self, name: &str, cell: &Group) {
         let area = cell.attribute("area").and_then(|area| area.parse().ok()).unwrap_or(0.0);
         let special = ["latch", "statetable", "ff_bank", "bus"];
-        if cell.groups.iter().any(|group| special.contains(&group.kind.as_str()))
+        if cell.groups.iter().any(|group| special.contains(&group.kind))
             || cell.attribute("clock_gating_integrated_cell").is_some()
         {
             return;
@@ -85,8 +100,9 @@ impl Library {
         let of_direction = |direction: &'static str| {
             cell.groups_of("pin").filter(move |pin| pin.attribute("direction") == Some(direction))
         };
-        let inputs: Vec<String> =
-            of_direction("input").filter_map(|pin| pin.names.first().cloned()).collect();
+        let inputs: Vec<String> = of_direction("input")
+            .filter_map(|pin| pin.names.first().map(|&name| name.to_owned()))
+            .collect();
         let outputs: Vec<&Group> = of_direction("output").collect();
         let mut memories = cell.groups_of("ff");
         match (memories.next(), memories.next()) {
@@ -105,7 +121,7 @@ fn gate(name: &str, area: f64, inputs: Vec<String>, outputs: &[&Group]) -> Optio
         return None;
     }
     let table = truth_table(output.attribute("function")?, &inputs)?;
-    let output = output.names.first()?.clone();
+    let output = (*output.names.first()?).to_owned();
     Some(Gate { name: name.to_owned(), area, inputs, output, table })
 }
 
@@ -150,7 +166,7 @@ fn flip_flop(
     outputs: &[&Group],
 ) -> Option<FlipFlop> {
     let (clock, falling) = single_input(memory.attribute("clocked_on")?, inputs)?;
-    let states = [memory.names.first()?.clone(), memory.names.get(1)?.clone()];
+    let states = [*memory.names.first()?, *memory.names.get(1)?].map(str::to_owned);
     let (data, enable) = next_state(memory.attribute("next_state")?, inputs, &states[0])?;
     let control = |attribute| match memory.attribute(attribute) {
         None => Some(None),
@@ -166,7 +182,7 @@ fn flip_flop(
         .iter()
         .filter_map(|pin| {
             let (state, inverted) = single_input(pin.attribute("function")?, &states)?;
-            Some((pin.names.first()?.clone(), inverted != (state == states[1])))
+            Some(((*pin.names.first()?).to_owned(), inverted != (state == states[1])))
         })
         .collect();
     (!outputs.is_empty()).then(|| FlipFlop {

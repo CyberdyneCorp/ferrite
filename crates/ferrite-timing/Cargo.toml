@@ -1,0 +1,17 @@
+[package]
+name = "ferrite-timing"
+description = "Timing analysis of standard cell netlists for Ferrite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrite-ir.workspace = true
+ferrite-liberty.workspace = true
+ferrite-map.workspace = true
+rustc-hash.workspace = true

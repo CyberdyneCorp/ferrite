@@ -26,6 +26,7 @@ pub use ferrite_ir::Module;
 pub use ferrite_liberty::{LibertyError, Library};
 pub use ferrite_map::{Cell, CellKind, Net, Netlist, Primitive};
 pub use ferrite_sim::{CpuSimulator, LevelGraph, MAX_BATCHES, Signature, Simulator};
+pub use ferrite_timing::{Conditions, Report as TimingReport, Step as TimingStep};
 pub use ferrite_verilog::{Compiled, Options, compile};
 
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
@@ -36,6 +37,7 @@ use ferrite_map::{
 };
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
+use ferrite_timing::analyze;
 
 /// Cuts kept for each node. More take longer and rarely help.
 const MAX_CUTS: usize = 16;
@@ -74,6 +76,9 @@ pub struct Settings<'a> {
     pub target: Target<'a>,
     /// How to find logic that occurs twice in different forms, or `None` to skip this.
     pub sweep: Option<SweepSettings<'a>>,
+    /// The load of each output in picofarads, for the longest path through library cells. `None` for that of four
+    /// small inverters.
+    pub output_load: Option<f32>,
 }
 
 /// How to find equal logic.
@@ -94,7 +99,7 @@ impl<'a> Settings<'a> {
     /// A target, without the search for equal logic.
     #[must_use]
     pub fn new(target: Target<'a>) -> Self {
-        Self { target, sweep: None }
+        Self { target, sweep: None, output_load: None }
     }
 }
 
@@ -139,6 +144,8 @@ pub struct Synthesized {
     pub lost_initial_values: usize,
     /// What the search for equal logic did, if it ran.
     pub sweep: Option<SweepReport>,
+    /// How fast the design is, if the cells come from a library with such data.
+    pub timing: Option<TimingReport>,
 }
 
 /// What the search for equal logic did.
@@ -165,6 +172,8 @@ pub enum Stage {
     Optimize,
     /// To LUTs or cells.
     Map,
+    /// Analysis of the longest path.
+    Time,
 }
 
 impl Stage {
@@ -177,6 +186,7 @@ impl Stage {
             Self::Sweep => "sweep",
             Self::Optimize => "optimize",
             Self::Map => "map",
+            Self::Time => "time",
         }
     }
 }
@@ -192,7 +202,7 @@ pub fn synthesize(
     settings: Settings<'_>,
     done: &mut dyn FnMut(Stage),
 ) -> Result<Synthesized, SynthError> {
-    let Settings { target, sweep } = settings;
+    let Settings { target, sweep, output_load } = settings;
     if let Target::Luts(size) = target
         && !(3..=6).contains(&size)
     {
@@ -239,8 +249,20 @@ pub fn synthesize(
         }
     };
     done(Stage::Map);
+    let timing = match target {
+        Target::Cells(library) => {
+            let conditions = output_load
+                .map_or_else(|| Conditions::new(library), |output_load| Conditions { output_load });
+            analyze(&netlist, library, conditions)
+        }
+        _ => None,
+    };
+    if timing.is_some() {
+        done(Stage::Time);
+    }
     Ok(Synthesized {
         netlist,
+        timing,
         ands: network.aig.and_count(),
         and_depth: network.depth(),
         lost_initial_values,

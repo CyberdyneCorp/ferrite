@@ -43,6 +43,12 @@ picorv32: external
     cargo build --release
     python3 tools/equiv.py target/external/picorv32.v --lut 4 6 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*'
 
+# Compares the longest paths with those that OpenSTA finds. Needs the program `sta`.
+timing: external
+    cargo build --release
+    python3 tools/sta.py
+    python3 tools/sta.py target/external/picorv32.v --top picorv32
+
 # Places and routes PicoRV32 and a memory on an iCE40 and an ECP5 with nextpnr, and compares the clock with that of Yosys.
 place: external
     cargo build --release

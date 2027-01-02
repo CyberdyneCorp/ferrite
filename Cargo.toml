@@ -16,6 +16,7 @@ ferrite-verilog = { version = "0.1.0", path = "crates/ferrite-verilog" }
 ferrite-aig = { version = "0.1.0", path = "crates/ferrite-aig" }
 ferrite-liberty = { version = "0.1.0", path = "crates/ferrite-liberty" }
 ferrite-map = { version = "0.1.0", path = "crates/ferrite-map" }
+ferrite-timing = { version = "0.1.0", path = "crates/ferrite-timing" }
 ferrite-export = { version = "0.1.0", path = "crates/ferrite-export" }
 ferrite-synth = { version = "0.1.0", path = "crates/ferrite-synth" }
 ferrite-cut = { version = "0.1.0", path = "crates/ferrite-cut" }
