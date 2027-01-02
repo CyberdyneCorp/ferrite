@@ -8,7 +8,8 @@ use std::fmt;
 
 use ferrite_ir::{Direction, Graph, Module, Op, Value};
 
-use crate::arithmetic::{add, divide, less, mul, sub};
+use crate::arithmetic::{Columns, divide, less};
+use crate::sums::{Choice, Sums, Term};
 use crate::words::{Reads, Shift, insert, select, shift};
 use crate::{Aig, Flop, Lit, Network, NetworkPort};
 
@@ -46,10 +47,12 @@ const MAX_BITS: usize = 1 << 30;
 ///
 /// When the module has a combinational loop, or is too large.
 pub fn lower(module: &Module, reads: Reads) -> Result<Network, LowerError> {
-    let mut draft = Draft::new(module, reads)?;
+    let uses = count_uses(module);
+    let mut draft = Draft::new(module, &uses, reads)?;
     for index in 0..module.graph.nodes().len() {
-        if draft.live[index] {
-            let bits = draft.operation(Value(index as u32));
+        let value = Value(index as u32);
+        if uses[index] > 0 && !draft.sums.is_inner(value) {
+            let bits = draft.operation(value);
             draft.starts[index] = draft.bits.len() as u32;
             draft.bits.extend(bits);
         }
@@ -57,6 +60,9 @@ pub fn lower(module: &Module, reads: Reads) -> Result<Network, LowerError> {
     draft.connect_wires();
     Resolver::new(&draft).run()
 }
+
+/// Start of the bits of a value that has none, or none yet.
+const NOT_BUILT: u32 = u32::MAX;
 
 /// What an input of the draft stands for.
 #[derive(Clone, Copy)]
@@ -70,7 +76,8 @@ struct Draft<'a> {
     module: &'a Module,
     reads: Reads,
     aig: Aig,
-    live: Vec<bool>,
+    uses: &'a [u32],
+    sums: Sums<'a>,
     /// Where the bits of each value start in `bits`.
     starts: Vec<u32>,
     bits: Vec<Lit>,
@@ -81,10 +88,9 @@ struct Draft<'a> {
 }
 
 impl<'a> Draft<'a> {
-    fn new(module: &'a Module, reads: Reads) -> Result<Self, LowerError> {
-        let live = find_live(module);
-        let nodes = module.graph.nodes().iter().zip(&live);
-        let bits = nodes.filter(|(_, live)| **live).map(|(node, _)| node.width as usize);
+    fn new(module: &'a Module, uses: &'a [u32], reads: Reads) -> Result<Self, LowerError> {
+        let nodes = module.graph.nodes().iter().zip(uses);
+        let bits = nodes.filter(|(_, uses)| **uses > 0).map(|(node, _)| node.width as usize);
         if bits.sum::<usize>() > MAX_BITS {
             return Err(LowerError::TooLarge);
         }
@@ -92,8 +98,9 @@ impl<'a> Draft<'a> {
             module,
             reads,
             aig: Aig::default(),
-            starts: vec![0; live.len()],
-            live,
+            uses,
+            sums: Sums::new(&module.graph, uses),
+            starts: vec![NOT_BUILT; uses.len()],
             bits: Vec::new(),
             sources: Vec::new(),
             wires: Vec::new(),
@@ -152,18 +159,25 @@ impl<'a> Draft<'a> {
             }
             Op::Mux { select, when_true, when_false } => {
                 let select = self.bit(select);
+                if self.sums.is_inner(when_true)
+                    && let Some(choice) = self.sums.choice(value)
+                {
+                    return self.sum_of_choice(select, &choice);
+                }
                 self.bitwise(when_true, when_false, |aig, high, low| aig.mux(select, high, low))
             }
             Op::OneHotMux(list) => self.one_hot_mux(self.graph().list(list)),
+            Op::Add(..) | Op::Sub(..) | Op::Mul(..) => {
+                let mut columns = Columns::new(node.width as usize);
+                self.add_terms(&mut columns, &self.sums.terms(value));
+                columns.sum(&mut self.aig)
+            }
             _ => self.arithmetic(node.op, node.width as usize),
         }
     }
 
     fn arithmetic(&mut self, op: Op, width: usize) -> Vec<Lit> {
         match op {
-            Op::Add(a, b) => self.binary(a, b, |aig, a, b| add(aig, a, b, Lit::FALSE)),
-            Op::Sub(a, b) => self.binary(a, b, sub),
-            Op::Mul(a, b) => self.binary(a, b, mul),
             Op::Divide(a, b) => self.binary(a, b, divide).0,
             Op::Remainder(a, b) => self.binary(a, b, divide).1,
             Op::Less(a, b) => vec![self.binary(a, b, less)],
@@ -184,6 +198,35 @@ impl<'a> Draft<'a> {
             }
             _ => Vec::new(),
         }
+    }
+
+    fn add_terms(&mut self, columns: &mut Columns, terms: &[Term]) {
+        for &Term { value, negative } in terms {
+            match self.graph().node(value).op {
+                Op::Mul(a, b) if self.starts[value.0 as usize] == NOT_BUILT => {
+                    let (a, b) = (self.word(a), self.word(b));
+                    columns.add_product(&mut self.aig, &a, &b, negative);
+                }
+                _ => columns.add_word(&self.aig, &self.word(value), negative),
+            }
+        }
+    }
+
+    /// Chooses the term in which two sums differ before the addition, which then serves both.
+    fn sum_of_choice(&mut self, select: Lit, choice: &Choice) -> Vec<Lit> {
+        let Choice { common, when_true, when_false } = choice;
+        let (high, low) = (self.word(when_true.value), self.word(when_false.value));
+        let mut columns = Columns::new(high.len());
+        self.add_terms(&mut columns, common);
+        let (high_sign, low_sign) = (when_true.negative, when_false.negative);
+        for (column, (&high, &low)) in high.iter().zip(&low).enumerate() {
+            let bit = self.aig.mux(select, high.flip(high_sign), low.flip(low_sign));
+            columns.add_bit(&self.aig, column, bit, false);
+        }
+        // A subtraction adds the inverse and 1.
+        let one = self.aig.mux(select, Lit::constant(high_sign), Lit::constant(low_sign));
+        columns.add_bit(&self.aig, 0, one, false);
+        columns.sum(&mut self.aig)
     }
 
     fn binary<T>(
@@ -250,7 +293,7 @@ impl<'a> Draft<'a> {
         for wire in &self.module.wires {
             let mut bits = vec![Lit::UNKNOWN; wire.width as usize];
             for driver in &wire.drivers {
-                if self.live[driver.value.0 as usize] {
+                if self.uses[driver.value.0 as usize] > 0 {
                     let word = self.word(driver.value);
                     let lo = driver.lo as usize;
                     bits[lo..lo + word.len()].copy_from_slice(&word);
@@ -261,13 +304,14 @@ impl<'a> Draft<'a> {
     }
 }
 
-/// Finds the operations that an output port depends on.
-fn find_live(module: &Module) -> Vec<bool> {
+/// How often each value is used by operations that an output port depends on.
+fn count_uses(module: &Module) -> Vec<u32> {
     let graph = &module.graph;
-    let mut live = vec![false; graph.nodes().len()];
+    let mut uses = vec![0; graph.nodes().len()];
     let mut stack: Vec<Value> = module.ports.iter().filter_map(|port| port.value).collect();
     while let Some(value) = stack.pop() {
-        if std::mem::replace(&mut live[value.0 as usize], true) {
+        uses[value.0 as usize] += 1;
+        if uses[value.0 as usize] > 1 {
             continue;
         }
         graph.for_operands(value, |operand| stack.push(operand));
@@ -286,7 +330,7 @@ fn find_live(module: &Module) -> Vec<bool> {
             _ => {}
         }
     }
-    live
+    uses
 }
 
 /// Marks a node whose fan-in is being resolved.

@@ -66,12 +66,65 @@ pub(crate) fn less(aig: &mut Aig, a: &[Lit], b: &[Lit]) -> Lit {
 /// Bits that may be added in one column, the shallowest first. The number keeps the order fixed.
 type Column = BinaryHeap<Reverse<(u32, u32, Lit)>>;
 
-struct Columns {
+/// The bits of several words and products to add up, by their weight.
+pub(crate) struct Columns {
     columns: Vec<Column>,
     count: u32,
+    /// How often each power of two has to be subtracted at the end.
+    excess: Vec<u32>,
+    /// The lowest column with an unknown bit. All of the sum from there on is unknown.
+    unknown: usize,
 }
 
 impl Columns {
+    /// For a sum of `width` bits.
+    pub(crate) fn new(width: usize) -> Self {
+        Self {
+            columns: vec![Column::new(); width],
+            count: 0,
+            excess: vec![0; width],
+            unknown: width,
+        }
+    }
+
+    /// Adds `bit * 2^column`, or subtracts it. As `-x` is `!x - 1`, the inverse is added then.
+    pub(crate) fn add_bit(&mut self, aig: &Aig, column: usize, bit: Lit, negative: bool) {
+        if bit == Lit::FALSE || column >= self.columns.len() {
+            return;
+        }
+        if bit == Lit::UNKNOWN {
+            self.unknown = self.unknown.min(column);
+            return;
+        }
+        self.excess[column] += u32::from(negative);
+        self.push(aig, column, bit.flip(negative));
+    }
+
+    pub(crate) fn add_word(&mut self, aig: &Aig, word: &[Lit], negative: bool) {
+        for (column, &bit) in word.iter().enumerate() {
+            self.add_bit(aig, column, bit, negative);
+        }
+    }
+
+    /// Adds the low half of `a * b`, or subtracts it. Operands that were sign-extended are
+    /// multiplied in their original width, where the highest bit counts as negative.
+    pub(crate) fn add_product(&mut self, aig: &mut Aig, a: &[Lit], b: &[Lit], negative: bool) {
+        if a.iter().chain(b).any(|&bit| bit == Lit::UNKNOWN) {
+            self.unknown = 0;
+            return;
+        }
+        let width = self.columns.len();
+        let (wide_a, wide_b) = (significant(a), significant(b));
+        for (i, &x) in a.iter().enumerate().take(wide_a) {
+            let sign_a = wide_a < width && i + 1 == wide_a;
+            for (j, &y) in b.iter().enumerate().take(wide_b.min(width - i)) {
+                let sign_b = wide_b < width && j + 1 == wide_b;
+                let product = aig.and(x, y);
+                self.add_bit(aig, i + j, product, negative ^ sign_a ^ sign_b);
+            }
+        }
+    }
+
     fn push(&mut self, aig: &Aig, column: usize, bit: Lit) {
         if bit != Lit::FALSE
             && let Some(heap) = self.columns.get_mut(column)
@@ -81,10 +134,22 @@ impl Columns {
         }
     }
 
+    fn subtract_excess(&mut self, aig: &Aig) {
+        let mut borrow = 0i64;
+        for column in 0..self.excess.len() {
+            borrow -= i64::from(self.excess[column]);
+            if borrow & 1 == 1 {
+                self.push(aig, column, Lit::TRUE);
+            }
+            borrow >>= 1;
+        }
+    }
+
     /// Adds all columns with the Dadda scheme. Each stage takes every column down to the same
     /// height, so that no carry has to pass through all columns, and an adder joins the last two
-    /// rows.
-    fn sum(mut self, aig: &mut Aig) -> Vec<Lit> {
+    /// rows. Its carry input takes a third bit of the lowest column.
+    pub(crate) fn sum(mut self, aig: &mut Aig) -> Vec<Lit> {
+        self.subtract_excess(aig);
         let highest = self.columns.iter().map(BinaryHeap::len).max().unwrap_or(0);
         let mut heights = vec![2];
         while let Some(&last) = heights.last().filter(|last| **last < highest) {
@@ -92,6 +157,7 @@ impl Columns {
         }
         for &height in heights.iter().rev() {
             for column in 0..self.columns.len() {
+                let height = if (height, column) == (2, 0) { 3 } else { height };
                 // Carries of this stage are the deepest bits of a column, so they wait.
                 while self.columns[column].len() > height {
                     let full = self.columns[column].len() > height + 1;
@@ -99,9 +165,13 @@ impl Columns {
                 }
             }
         }
-        let first: Vec<Lit> = (0..self.columns.len()).map(|column| self.pop(column)).collect();
-        let second: Vec<Lit> = (0..self.columns.len()).map(|column| self.pop(column)).collect();
-        add(aig, &first, &second, Lit::FALSE)
+        let width = self.columns.len();
+        let first: Vec<Lit> = (0..width).map(|column| self.pop(column)).collect();
+        let second: Vec<Lit> = (0..width).map(|column| self.pop(column)).collect();
+        let carry = if width > 0 { self.pop(0) } else { Lit::FALSE };
+        let mut sum = add(aig, &first, &second, carry);
+        sum[self.unknown..].fill(Lit::UNKNOWN);
+        sum
     }
 
     /// Adds two bits of a column, or three.
@@ -125,40 +195,6 @@ impl Columns {
 fn significant(bits: &[Lit]) -> usize {
     let Some(&top) = bits.last() else { return 0 };
     bits.iter().rposition(|&bit| bit != top).map_or(1, |at| at + 2)
-}
-
-/// Low half of `a * b`. Operands that were sign-extended are multiplied in their original width,
-/// with the Baugh-Wooley scheme: a product of weight -2^k is added inverted, and 2^k is subtracted.
-pub(crate) fn mul(aig: &mut Aig, a: &[Lit], b: &[Lit]) -> Vec<Lit> {
-    let width = a.len();
-    if a.iter().chain(b).any(|&bit| bit == Lit::UNKNOWN) {
-        return vec![Lit::UNKNOWN; width];
-    }
-    let (wide_a, wide_b) = (significant(a), significant(b));
-    let mut columns = Columns { columns: vec![Column::new(); width], count: 0 };
-    let mut correction = vec![0u32; width];
-    for (i, &x) in a.iter().enumerate().take(wide_a) {
-        let sign_a = wide_a < width && i + 1 == wide_a;
-        for (j, &y) in b.iter().enumerate().take(wide_b.min(width - i)) {
-            let sign_b = wide_b < width && j + 1 == wide_b;
-            let product = aig.and(x, y);
-            if sign_a != sign_b && product != Lit::FALSE {
-                columns.push(aig, i + j, !product);
-                correction[i + j] += 1;
-            } else {
-                columns.push(aig, i + j, product);
-            }
-        }
-    }
-    let mut borrow = 0i64;
-    for (column, &count) in correction.iter().enumerate() {
-        borrow -= i64::from(count);
-        if borrow & 1 == 1 {
-            columns.push(aig, column, Lit::TRUE);
-        }
-        borrow >>= 1;
-    }
-    columns.sum(aig)
 }
 
 /// Unsigned quotient and remainder by subtracting and restoring.

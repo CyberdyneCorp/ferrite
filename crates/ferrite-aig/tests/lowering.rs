@@ -127,6 +127,75 @@ proptest! {
     }
 
     #[test]
+    fn sums_of_several_terms(width in 1u32..20, a: u64, b: u64, c: u64, carry: bool) {
+        let m = mask(width);
+        let (a, b, c, t) = (a & m, b & m, c & m, u64::from(carry));
+        let widths = [width, width, width, 1];
+        let inputs = [a, b, c, t];
+        let extend = |g: &mut Graph, bit: Value| {
+            let zero = g.number(width - 1, 0);
+            g.concat(&[bit, zero])
+        };
+        let want = a.wrapping_add(b).wrapping_add(t) & m;
+        check(&widths, &inputs, want, |g, i| {
+            let (sum, carry) = (g.add(i[0], i[1]), extend(g, i[3]));
+            g.add(sum, carry)
+        });
+        // Signs that cancel out, and a product that is subtracted.
+        let want = a.wrapping_sub(b.wrapping_sub(a.wrapping_mul(c))).wrapping_sub(c) & m;
+        check(&widths, &inputs, want, |g, i| {
+            let product = g.mul(i[0], i[2]);
+            let inner = g.sub(i[1], product);
+            let sum = g.sub(i[0], inner);
+            g.sub(sum, i[2])
+        });
+        let want = b.wrapping_sub(a.wrapping_mul(c)) & m;
+        check(&widths, &inputs, want, |g, i| {
+            let product = g.mul(i[0], i[2]);
+            g.sub(i[1], product)
+        });
+        // A sum with two uses stays a word of its own.
+        let sum = a.wrapping_add(b);
+        check(&widths, &inputs, sum.wrapping_add(c).wrapping_mul(sum) & m, |g, i| {
+            let sum = g.add(i[0], i[1]);
+            let more = g.add(sum, i[2]);
+            g.mul(more, sum)
+        });
+    }
+
+    #[test]
+    fn choices_between_sums(width in 1u32..20, a: u64, b: u64, c: u64, select: bool) {
+        let m = mask(width);
+        let (a, b, c) = (a & m, b & m, c & m);
+        let widths = [width, width, width, 1];
+        let inputs = [a, b, c, u64::from(select)];
+        // Each with the sums to choose from: both signs, one sign, and a term on both sides.
+        let want = if select { a.wrapping_sub(b) } else { a.wrapping_add(b) } & m;
+        check(&widths, &inputs, want, |g, i| {
+            let (sub, add) = (g.sub(i[0], i[1]), g.add(i[0], i[1]));
+            g.mux(i[3], sub, add)
+        });
+        let want = if select { c.wrapping_sub(a) } else { b.wrapping_sub(a) } & m;
+        check(&widths, &inputs, want, |g, i| {
+            let (high, low) = (g.sub(i[2], i[0]), g.sub(i[1], i[0]));
+            g.mux(i[3], high, low)
+        });
+        let product = a.wrapping_mul(b);
+        let want = if select { c.wrapping_add(product) } else { c.wrapping_sub(a) } & m;
+        check(&widths, &inputs, want, |g, i| {
+            let product = g.mul(i[0], i[1]);
+            let (high, low) = (g.add(i[2], product), g.sub(i[2], i[0]));
+            g.mux(i[3], high, low)
+        });
+        let want = if select { a.wrapping_add(b) } else { a.wrapping_sub(b).wrapping_sub(c) } & m;
+        check(&widths, &inputs, want, |g, i| {
+            let (high, low) = (g.add(i[0], i[1]), g.sub(i[0], i[1]));
+            let low = g.sub(low, i[2]);
+            g.mux(i[3], high, low)
+        });
+    }
+
+    #[test]
     fn variable_positions(
         word: u64, data: u64, index in -16i64..16, stride in 1u32..5, width in 1u32..9,
         lo in 0u32..3,
