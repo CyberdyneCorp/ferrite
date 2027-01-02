@@ -148,13 +148,14 @@ struct Builder<'a> {
 }
 
 impl CutSet {
-    /// Finds up to `max_cuts` cuts for each node, with at most `max_leaves` leaves, from 2 to 6.
+    /// Finds up to `max_cuts` cuts for each node, at least 2. They have at most `max_leaves` leaves,
+    /// from 2 to 6.
     /// `fanouts` has the number of uses of each node.
     #[must_use]
     pub fn new(aig: &Aig, max_leaves: usize, max_cuts: usize, fanouts: &[u32]) -> Self {
         let mut builder = Builder {
             max_leaves: max_leaves.clamp(2, 6),
-            max_cuts: max_cuts.max(1),
+            max_cuts: max_cuts.max(2),
             depth: vec![0; aig.len()],
             flow: vec![0.0; aig.len()],
             fanouts,
@@ -199,32 +200,29 @@ impl Builder<'_> {
         }
     }
 
-    /// Stores the best cuts: the fastest one first, then those with the least area. The cut of the
-    /// two fan-ins is always among them, as even the smallest library has a gate for it.
+    /// Stores the best cuts: three quarters of them are the fastest, as the depth of the result
+    /// depends on them, and the others have the least area. The cut of the two fan-ins is always among them, as
+    /// even the smallest library has a gate for it.
     fn keep(&mut self, node: u32, fanins: [u32; 2], found: &mut Vec<Ranked>) {
         let by_area = |a: &Ranked, b: &Ranked| {
             a.flow.total_cmp(&b.flow).then(a.depth.cmp(&b.depth)).then(a.cut.len.cmp(&b.cut.len))
         };
-        let fastest = (0..found.len())
-            .min_by(|&a, &b| {
-                let (a, b) = (&found[a], &found[b]);
-                a.depth.cmp(&b.depth).then(by_area(a, b))
-            })
-            .map(|at| found.swap_remove(at));
-        found.sort_by(by_area);
-        if let Some(fastest) = fastest {
+        found.sort_by(|a, b| a.depth.cmp(&b.depth).then(by_area(a, b)));
+        if let Some(fastest) = found.first() {
             let uses = self.fanouts[node as usize].max(1) as f32;
             self.depth[node as usize] = fastest.depth;
             self.flow[node as usize] = fastest.flow / uses;
-            self.out.cuts.push(fastest.cut);
         }
-        if let Some(at) = found.iter().position(|ranked| ranked.cut.leaves() == fanins) {
-            let last = self.max_cuts.saturating_sub(2);
-            if at > last {
-                found.swap(at, last);
-            }
+        if let Some(others) = found.get_mut(self.max_cuts * 3 / 4..) {
+            others.sort_by(by_area);
         }
-        self.out.cuts.extend(found.drain(..).take(self.max_cuts - 1).map(|ranked| ranked.cut));
+        let last = self.max_cuts - 1;
+        if let Some(at) = found.iter().position(|ranked| ranked.cut.leaves() == fanins)
+            && at > last
+        {
+            found.swap(at, last);
+        }
+        self.out.cuts.extend(found.drain(..).take(self.max_cuts).map(|ranked| ranked.cut));
         found.clear();
     }
 }

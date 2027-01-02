@@ -35,7 +35,7 @@ use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
 
 /// Cuts kept for each node. More take longer and rarely help.
-const MAX_CUTS: usize = 12;
+const MAX_CUTS: usize = 16;
 
 /// Larger pieces of logic take several times as long, and make PicoRV32 no smaller.
 const REWRITE_LIMITS: RewriteLimits = RewriteLimits { leaves: 4, cuts: 8 };

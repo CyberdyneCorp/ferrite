@@ -6,26 +6,28 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 
 | Design and target | | Ferrite | Yosys and ABC | |
 | --- | --- | --- | --- | --- |
-| PicoRV32, LUT4 | Time | 0.045 s | 1.36 s | 30 times as fast |
+| PicoRV32, LUT4 | Time | 0.044 s | 1.36 s | 31 times as fast |
 | | Memory | 17 MB | 55 MB | |
-| | LUTs | 3561 | 3904 | 8.8 % better |
+| | LUTs | 3563 | 3904 | 8.7 % better |
 | | Depth | 10 | 10 | equal |
-| PicoRV32, sky130 | Time | 0.104 s | 2.12 s | 20 times as fast |
+| PicoRV32, LUT5 | Time | 0.058 s | 1.36 s | 23 times as fast |
+| | LUTs | 2924 | 3038 | 3.8 % better |
+| | Depth | 8 | 8 | equal |
+| PicoRV32, LUT6 | Time | 0.064 s | 1.35 s | 21 times as fast |
+| | LUTs | 2158 | 2192 | 1.6 % better |
+| | Depth | 7 | 7 | equal |
+| PicoRV32, sky130 | Time | 0.113 s | 2.12 s | 19 times as fast |
 | | Memory | 20 MB | 62 MB | |
-| | Area | 75 599 µm² | 77 185 µm² | 2.1 % better |
-| | Cells | 6620 | 5687 | **16 % more** |
-| | Depth | 22 | 22 | equal |
-| PicoRV32, LUT5 | LUTs | 2898 | 3038 | 4.6 % better |
-| | Depth | 9 | 8 | **worse** |
-| PicoRV32, LUT6 | LUTs | 2145 | 2192 | 2.1 % better |
-| | Depth | 8 | 7 | **worse** |
-| 16 multipliers of 32 bits, LUT4 | Time | 0.606 s | 5.18 s | 9 times as fast |
-| | Memory | 82 MB | 387 MB | |
-| | LUTs | 43 904 | 46 352 | 5 % better |
+| | Area | 75 287 µm² | 77 185 µm² | 2.5 % better |
+| | Cells | 6603 | 5687 | **16 % more** |
+| | Depth | 20 | 22 | better |
+| 16 multipliers of 32 bits, LUT4 | Time | 0.661 s | 5.10 s | 8 times as fast |
+| | Memory | 90 MB | 387 MB | |
+| | LUTs | 43 856 | 46 352 | 5.4 % better |
 | | Depth | 16 | 17 | better |
-| 16 multipliers of 32 bits, sky130 | Time | 1.20 s | 24.2 s | 20 times as fast |
-| | Memory | 111 MB | 779 MB | |
-| | Area | 531 830 µm² | 567 135 µm² | 6.2 % better |
+| 16 multipliers of 32 bits, sky130 | Time | 1.37 s | 24.1 s | 18 times as fast |
+| | Memory | 127 MB | 780 MB | |
+| | Area | 532 230 µm² | 567 135 µm² | 6.2 % better |
 
 The ratio of the times depends on the load of the machine, and varies by about a factor of two.
 
@@ -36,6 +38,13 @@ Another 955 µm² were registers that only load `x`. Reads from its register fil
 lines saved 5276 µm², and 250 LUTs with 4 inputs. LUTs with 6 inputs gain nothing from that.
 Removal and rewriting take about 10 ms there, and about 0.2 s for the 16 multipliers, which gain only 0.1 %.
 
+## Depth of the results
+
+The mapper keeps 16 ways to cover each node. It used to keep 12, of which only one was chosen for speed.
+Now 12 of the 16 are, which took PicoRV32 from 9 to 8 levels of LUT5, from 8 to 7 of LUT6 and from 22 to
+20 cells, and the multipliers from 12 to 11 levels of LUT6. Mapping takes up to 40 % longer. Keeping 200 for
+each node would gain no more depth for PicoRV32 in LUTs, and about 1 % of area in cells.
+
 ## Merging equal logic
 
 Ferrite simulates all nodes with 16 384 patterns, and a SAT solver proves which of the candidates are
@@ -43,10 +52,10 @@ equal. On one core, the fastest of 15 runs each:
 
 | Design and target | Without | With | Size without | Size with |
 | --- | --- | --- | --- | --- |
-| PicoRV32, LUT4 | 44 ms | 66 ms | 5150 cells | 5139 cells |
-| PicoRV32, LUT6 | 59 ms | 83 ms | 3727 cells | 3723 cells |
-| PicoRV32, sky130 | 132 ms | 153 ms | 75 753 µm² | 75 599 µm² |
-| 16 multipliers, LUT4 | 667 ms | 865 ms | 44 928 cells | 44 928 cells |
+| PicoRV32, LUT4 | 43 ms | 66 ms | 5150 cells | 5141 cells |
+| PicoRV32, LUT6 | 68 ms | 91 ms | 3741 cells | 3736 cells |
+| PicoRV32, sky130 | 146 ms | 166 ms | 75 409 µm² | 75 287 µm² |
+| 16 multipliers, LUT4 | 721 ms | 921 ms | 44 880 cells | 44 880 cells |
 
 The gain is only about 0.2 % on PicoRV32, as rewriting finds much of the same, and nothing on multipliers, whose proofs are too hard and end at
 their limit. `--no-sweep` saves the time. ABC gains as little from the same step alone.
