@@ -1,0 +1,5 @@
+- [x] 1.1 LUTs with 4 and 5 inputs, with their cost in the mapper
+- [x] 1.2 Flip-flops
+- [x] 1.3 Carry chains
+- [x] 1.4 Target in the command line and the terminal interface
+- [x] 1.5 Proof, placement, tests and documentation

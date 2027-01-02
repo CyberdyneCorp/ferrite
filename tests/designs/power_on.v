@@ -1,3 +1,4 @@
+// not for: ecp5
 // Registers with a value at power-on, with every kind of reset and enable.
 module power_on(input clk, arst, rst, en, input [3:0] d, output [3:0] plain, async, sync, gated, both, falling,
                 output reg [3:0] count);

@@ -49,6 +49,7 @@ FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
 INVERSE = "$inverse"
 # FPGAs whose cells Yosys can describe.
 FPGAS = {name: "read_verilog -defer +/ice40/cells_sim.v" for name in ("ice40", "ice40up")}
+FPGAS["ecp5"] = "read_verilog -defer +/ecp5/cells_sim.v"
 
 # An element of an array, and one of its bits.
 ELEMENT = re.compile(r"(.*?)\[(-?\d+)\](?:\[(\d+)\])?")
@@ -975,8 +976,10 @@ def note_of(design, name):
 def targets_of(design, options):
     """What to map a design to. Designs with a comment about FPGAs test only these."""
     if only := note_of(design, "targets"):
-        return only.split() if options.fpga else []
-    return [*options.lut, *options.fpga, *(path.resolve() for path in options.liberty)]
+        return [fpga for fpga in only.split() if options.fpga]
+    missing = (note_of(design, "not for") or "").split()
+    fpgas = [fpga for fpga in options.fpga if fpga not in missing]
+    return [*options.lut, *fpgas, *(path.resolve() for path in options.liberty)]
 
 
 def check(job):
@@ -1021,7 +1024,7 @@ def main():
     parser.add_argument("designs", nargs="*", type=pathlib.Path)
     parser.add_argument("--ferrite", default=ROOT / "target/release/ferrite")
     parser.add_argument("--lut", type=int, nargs="*", default=[3, 4, 5, 6])
-    parser.add_argument("--fpga", nargs="*", default=["ice40"], choices=list(FPGAS))
+    parser.add_argument("--fpga", nargs="*", default=["ice40", "ecp5"], choices=list(FPGAS))
     parser.add_argument("--liberty", type=pathlib.Path, nargs="*",
                         default=[ROOT / "tests/liberty/tiny.lib"])
     parser.add_argument("--dont-use", nargs="*", default=[])

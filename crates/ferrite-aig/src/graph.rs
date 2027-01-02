@@ -82,7 +82,8 @@ pub struct Adder {
 }
 
 impl Adder {
-    /// The node of the carry to the next bit.
+    /// The node of the carry. Only the next bit reads it, as its last input: a chain that gives its carry to other
+    /// logic has one more bit, which adds 0 and 0.
     #[must_use]
     pub fn carry(&self) -> u32 {
         self.sum + 1

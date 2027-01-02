@@ -31,8 +31,8 @@ pub use ferrite_verilog::{Compiled, Options, compile};
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{
-    MapError, adapt_flops, adapt_to_ice40, map_cells, map_ice40, map_luts, use_block_ram,
-    use_multipliers,
+    MapError, adapt_flops, adapt_to_ecp5, adapt_to_ice40, map_cells, map_ecp5, map_ice40, map_luts,
+    use_block_ram, use_multipliers,
 };
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
@@ -52,6 +52,8 @@ pub enum Target<'a> {
     Ice40,
     /// The cells of iCE40 UltraPlus FPGAs, with up to 8 multipliers.
     Ice40Up,
+    /// The cells of ECP5 FPGAs.
+    Ecp5,
     /// The cells of a library.
     Cells(&'a Library),
 }
@@ -136,7 +138,7 @@ pub struct Synthesized {
     pub ands: usize,
     /// Number of AND gates on the longest path before mapping.
     pub and_depth: u32,
-    /// Registers with an initial value that the cells of the library cannot have.
+    /// Registers with an initial value that the cells cannot have.
     pub lost_initial_values: usize,
     /// What the search for equal logic did, if it ran.
     pub sweep: Option<SweepReport>,
@@ -208,8 +210,10 @@ pub fn synthesize(
     }
     let mut network = lower(&module, style_for(target)).map_err(SynthError::Lower)?;
     drop(module);
+    let mut lost_initial_values = 0;
     match target {
         Target::Luts(_) => {}
+        Target::Ecp5 => lost_initial_values = adapt_to_ecp5(&mut network),
         Target::Ice40 | Target::Ice40Up => network = adapt_to_ice40(&network),
         Target::Cells(library) => adapt_flops(&mut network, library),
     }
@@ -221,12 +225,14 @@ pub fn synthesize(
     let network = balance(&remove_registers(&network));
     let network = balance(&rewrite(&network, REWRITE_LIMITS));
     done(Stage::Optimize);
-    let (netlist, lost_initial_values) = match target {
-        Target::Luts(size) => (map_luts(&network, size, MAX_CUTS), 0),
-        Target::Ice40 | Target::Ice40Up => (map_ice40(&network, MAX_CUTS), 0),
+    let netlist = match target {
+        Target::Luts(size) => map_luts(&network, size, MAX_CUTS),
+        Target::Ice40 | Target::Ice40Up => map_ice40(&network, MAX_CUTS),
+        Target::Ecp5 => map_ecp5(&network, MAX_CUTS),
         Target::Cells(library) => {
-            let lost = network.flops.iter().filter(|flop| flop.initial.is_some()).count();
-            (map_cells(&network, library, MAX_CUTS).map_err(SynthError::Map)?, lost)
+            lost_initial_values =
+                network.flops.iter().filter(|flop| flop.initial.is_some()).count();
+            map_cells(&network, library, MAX_CUTS).map_err(SynthError::Map)?
         }
     };
     done(Stage::Map);
@@ -244,14 +250,21 @@ pub fn synthesize(
 fn style_for(target: Target<'_>) -> Style {
     let (reads, compare_group) = match target {
         Target::Cells(_) => (Reads::Decoded { index_bits: 5 }, 2),
-        Target::Luts(4) | Target::Ice40 | Target::Ice40Up => (Reads::Decoded { index_bits: 4 }, 2),
+        Target::Luts(4) | Target::Ice40 | Target::Ice40Up | Target::Ecp5 => {
+            (Reads::Decoded { index_bits: 4 }, 2)
+        }
         Target::Luts(5) => (Reads::Decoded { index_bits: 3 }, 2),
         // One LUT with 6 inputs chooses from four bits, or compares three pairs of bits.
         Target::Luts(6) => (Reads::Tree, 3),
         Target::Luts(_) => (Reads::Tree, 2),
     };
     // With two bits, both forms take the same number of cells.
-    let shortest_chain = target.is_ice40().then_some(3);
+    let shortest_chain = match target {
+        Target::Ice40 | Target::Ice40Up => Some(3),
+        // Two bits take one cell, and a chain that starts or ends in other logic needs more.
+        Target::Ecp5 => Some(4),
+        Target::Luts(_) | Target::Cells(_) => None,
+    };
     Style { reads, compare_group, shortest_chain }
 }
 

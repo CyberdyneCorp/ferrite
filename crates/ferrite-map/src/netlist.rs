@@ -129,3 +129,12 @@ impl Netlist {
         Net::Wire(self.wires - 1)
     }
 }
+
+/// A bit of an adder, before it becomes cells.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AdderBit {
+    /// The last one is the carry.
+    pub(crate) inputs: [Net; 3],
+    pub(crate) sum: Option<Net>,
+    pub(crate) carry: Option<Net>,
+}
