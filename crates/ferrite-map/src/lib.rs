@@ -5,11 +5,13 @@
 
 mod cells;
 mod flops;
+mod ice40;
 mod luts;
 mod matching;
 mod netlist;
 
 pub use cells::{MapError, map_cells};
 pub use flops::adapt_flops;
-pub use luts::map_luts;
-pub use netlist::{Cell, CellKind, Control, Net, Netlist, NetlistPort};
+pub use ice40::adapt_to_ice40;
+pub use luts::{map_ice40, map_luts};
+pub use netlist::{Cell, CellKind, Control, Net, Netlist, NetlistPort, Primitive};

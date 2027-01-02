@@ -57,8 +57,13 @@ impl Flop {
 
     /// Every literal that the flip-flop reads.
     pub fn inputs(&self) -> impl Iterator<Item = Lit> + use<> {
+        [self.data, self.clock].into_iter().chain(self.controls())
+    }
+
+    /// The resets and the enable.
+    pub fn controls(&self) -> impl Iterator<Item = Lit> + use<> {
         let resets = [self.async_reset, self.sync_reset].map(|reset| reset.map(|reset| reset.0));
-        [Some(self.data), Some(self.clock), resets[0], resets[1], self.enable].into_iter().flatten()
+        resets.into_iter().chain([self.enable]).flatten()
     }
 }
 

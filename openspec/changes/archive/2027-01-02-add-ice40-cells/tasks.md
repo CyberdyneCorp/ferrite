@@ -1,0 +1,5 @@
+- [x] 1.1 Adapt flip-flops, and name cells
+- [x] 1.2 Command line and terminal interface
+- [x] 1.3 Equivalence check with the cell models of Yosys, and with values at power-on
+- [x] 1.4 Placement and comparison with Yosys
+- [x] 1.5 Tests and documentation

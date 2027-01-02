@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use ferrite_ir::Direction;
-use ferrite_map::{Cell, CellKind, Control, Net, Netlist, NetlistPort};
+use ferrite_map::{Cell, CellKind, Control, Net, Netlist, NetlistPort, Primitive};
 use rustc_hash::FxHashMap;
 
 /// Writes a design in the JSON format of Yosys. LUTs and flip-flops have the names of its internal
@@ -125,6 +125,7 @@ fn cell(out: &mut String, cell: &Cell) {
             let inputs: Vec<_> = inputs.iter().map(|(name, net)| (&**name, *net)).collect();
             pins(out, cell, &inputs, (&output.0, output.1));
         }
+        CellKind::Primitive(cell) => primitive(out, cell),
     }
 }
 
@@ -148,6 +149,35 @@ fn pins(out: &mut String, kind: &str, inputs: &[(&str, Net)], output: (&str, Net
     out.push_str(": [ ");
     net(out, output.1);
     out.push_str(" ] } }");
+}
+
+fn primitive(out: &mut String, cell: &Primitive) {
+    let list_of = |out: &mut String, count: usize, write: &mut dyn FnMut(&mut String, usize)| {
+        for at in 0..count {
+            out.push_str(if at == 0 { " " } else { ", " });
+            write(out, at);
+        }
+    };
+    let pins: Vec<_> = cell.inputs.iter().map(|pin| (pin, "input")).collect();
+    let pins: Vec<_> = pins.into_iter().chain(cell.outputs.iter().map(|p| (p, "output"))).collect();
+    let _ = write!(out, ": {{ \"type\": \"{}\", \"parameters\": {{", cell.kind);
+    list_of(out, cell.parameters.len(), &mut |out, at| {
+        let (name, bits) = &cell.parameters[at];
+        let _ = write!(out, "\"{name}\": \"{bits}\"");
+    });
+    out.push_str(" }, \"port_directions\": {");
+    list_of(out, pins.len(), &mut |out, at| {
+        let ((name, _), direction) = pins[at];
+        let _ = write!(out, "\"{name}\": \"{direction}\"");
+    });
+    out.push_str(" }, \"connections\": {");
+    list_of(out, pins.len(), &mut |out, at| {
+        let ((name, nets), _) = pins[at];
+        let _ = write!(out, "\"{name}\": [");
+        list(out, nets);
+        out.push(']');
+    });
+    out.push_str(" } }");
 }
 
 /// The name of the internal cell of Yosys, in which letters tell the polarity of each control.

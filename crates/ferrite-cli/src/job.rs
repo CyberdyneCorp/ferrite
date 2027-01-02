@@ -48,11 +48,20 @@ pub(crate) struct Job {
     gpu: GpuChoice,
 }
 
+/// FPGAs with cells that Ferrite knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Fpga {
+    /// Lattice iCE40.
+    Ice40,
+}
+
 /// What to map to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     /// LUTs of up to this many inputs.
     Luts(usize),
+    /// The cells of an FPGA.
+    Fpga(Fpga),
     /// The cells of the library of the job.
     Cells,
 }
@@ -119,6 +128,7 @@ impl Job {
         let library;
         let target = match (target, &self.liberty) {
             (Target::Luts(size), _) => ferrite_synth::Target::Luts(size),
+            (Target::Fpga(Fpga::Ice40), _) => ferrite_synth::Target::Ice40,
             (Target::Cells, None) => return Err("there is no Liberty file".into()),
             (Target::Cells, Some(path)) => {
                 library = self.read_library(path)?;

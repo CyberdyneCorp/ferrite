@@ -8,6 +8,10 @@ cargo build --release
 # LUTs with 3 to 6 inputs, as JSON for Yosys and nextpnr
 ferrite synth cpu.v --top cpu --lut 4 -o cpu.json
 
+# Cells of an iCE40 FPGA, as JSON for nextpnr
+ferrite synth cpu.v --top cpu --fpga ice40 -o cpu.json
+nextpnr-ice40 --hx8k --package ct256 --pcf pins.pcf --json cpu.json --asc cpu.asc
+
 # Cells of a Liberty file, as Verilog or JSON
 ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_mapped.v
 ```
@@ -15,9 +19,9 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | Option | Meaning |
 | --- | --- |
 | `--top NAME` | Top module. Needed when several modules are not used by others |
-| `--lut K` or `--liberty FILE` | What to map to. One of them is required |
+| `--lut K`, `--fpga ice40` or `--liberty FILE` | What to map to. One of them is required |
 | `--dont-use PATTERN` | Leaves out cells by name. `*` stands for any text. May be repeated |
-| `-o FILE` | Netlist. The ending `.json` or `.v` decides the format; LUTs need `.json` |
+| `-o FILE` | Netlist. The ending `.json` or `.v` decides the format; LUTs and FPGAs need `.json` |
 | `--stats FILE` | Cell counts, area, depth and the time of each step, as JSON |
 | `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
 | `--no-sweep` | Does not look for equal logic. Faster, but the result is usually larger |
@@ -36,6 +40,14 @@ faster, as [opening a GPU takes longer](performance.md#when-a-gpu-helps) than th
 are used through Vulkan, Metal or Direct3D 12. `cargo build --release -p ferrite-cli
 --no-default-features` leaves this out, with all its dependencies.
 
+## iCE40 FPGAs
+
+`--fpga ice40` uses LUTs and flip-flops. There are no carry chains, block RAM or DSPs yet: memories become
+flip-flops, so only small ones fit.
+
+All flip-flops of these FPGAs are 0 at power-on. A register that starts with 1 stores its inverse, and
+`$inverse` is added to its name in the netlist.
+
 ## Terminal interface
 
 ```sh
@@ -44,12 +56,12 @@ ferrite tui cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu.js
 
 `ferrite tui` synthesizes the design and stays open. It lists all runs with size, depth and time, and
 compares each with the last run for the same target. Edit the source, press `r`, and the new run shows
-what the edit changed. It takes the options of `ferrite synth` except `--lut`, `--stats` and `-q`.
+what the edit changed. It takes the options of `ferrite synth` except `--lut`, `--fpga`, `--stats` and `-q`.
 
 | Key | Meaning |
 | --- | --- |
 | `r` | Reads the sources again and synthesizes |
-| `t` | Next target: the library if there is one, then LUTs with 4, 6, 5 and 3 inputs |
+| `t` | Next target: the library if there is one, then LUTs with 4, 6, 5 and 3 inputs, and iCE40 |
 | `e` | Turns the search for equal logic on or off |
 | `w` | Writes the netlist of the last run to the file given with `-o` |
 | `↑` `↓` | Selects the run whose cells are shown |
@@ -105,7 +117,7 @@ the program uses 256 MB, and a browser build should set one with
 source, and then that the proof fails for netlists with one wrong cell. To prove your own design:
 
 ```sh
-python3 tools/equiv.py cpu.v --lut 4 --liberty
+python3 tools/equiv.py cpu.v --lut 4 --fpga --liberty
 ```
 
 Registers keep their names, so the proof compares the logic between them. For registers that Ferrite

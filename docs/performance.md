@@ -46,6 +46,17 @@ runs on demand only, with `just biriscv`, and each tool ran once.
 
 The ratio of the times depends on the load of the machine, and varies by about a factor of two.
 
+## After placement and routing
+
+`just place` places and routes PicoRV32 on an iCE40 HX8K with nextpnr, and takes the median of five starts. Here
+Yosys is version 0.72 with `synth_ice40`, and uses no block RAM, as Ferrite has none yet.
+
+| | Logic cells | Clock | Slowest and fastest |
+| --- | --- | --- | --- |
+| Ferrite, without carry chains | 4918 | 73.9 MHz | 71.5 to 77.0 |
+| Yosys | 4885 | 61.4 MHz | 60.0 to 65.1 |
+| Yosys, without carry chains | 5052 | 39.9 MHz | 38.9 to 40.3 |
+
 ## Registers and rewriting
 
 Removing registers with one value took PicoRV32 from 86 651 to 82 439 µm², and rewriting to 81 830 µm².

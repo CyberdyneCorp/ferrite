@@ -6,16 +6,19 @@ use std::path::PathBuf;
 use ferrite_synth::count_cells;
 use serde_json::json;
 
-use crate::job::{Event, Job, Outcome, Target, write, write_netlist};
+use crate::job::{Event, Fpga, Job, Outcome, Target, write, write_netlist};
 
 #[derive(clap::Args)]
-#[command(group(clap::ArgGroup::new("target").required(true).args(["lut", "liberty"])))]
+#[command(group(clap::ArgGroup::new("target").required(true).args(["lut", "liberty", "fpga"])))]
 pub(crate) struct Arguments {
     #[command(flatten)]
     job: Job,
     /// Map to LUTs of up to this many inputs, from 3 to 6.
     #[arg(long, value_name = "K")]
     lut: Option<usize>,
+    /// Map to the cells of this FPGA, for nextpnr.
+    #[arg(long, value_enum)]
+    fpga: Option<Fpga>,
     /// Where to write the netlist: a `.json` file, or `.v` for library cells.
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
@@ -28,7 +31,11 @@ pub(crate) struct Arguments {
 }
 
 pub(crate) fn run(arguments: &Arguments) -> Result<(), String> {
-    let target = arguments.lut.map_or(Target::Cells, Target::Luts);
+    let target = match (arguments.lut, arguments.fpga) {
+        (Some(size), _) => Target::Luts(size),
+        (None, Some(fpga)) => Target::Fpga(fpga),
+        (None, None) => Target::Cells,
+    };
     if let Some(path) = &arguments.output {
         target.check_output(path)?;
     }

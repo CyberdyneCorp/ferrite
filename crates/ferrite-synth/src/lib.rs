@@ -24,13 +24,13 @@ pub use ferrite_base::{Diagnostic, Diagnostics, Severity, SourceMap};
 pub use ferrite_export::{VerilogError, write_json, write_verilog};
 pub use ferrite_ir::Module;
 pub use ferrite_liberty::{LibertyError, Library};
-pub use ferrite_map::{Cell, CellKind, Net, Netlist};
+pub use ferrite_map::{Cell, CellKind, Net, Netlist, Primitive};
 pub use ferrite_sim::{CpuSimulator, LevelGraph, MAX_BATCHES, Signature, Simulator};
 pub use ferrite_verilog::{Compiled, Options, compile};
 
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
-use ferrite_map::{MapError, adapt_flops, map_cells, map_luts};
+use ferrite_map::{MapError, adapt_flops, adapt_to_ice40, map_cells, map_ice40, map_luts};
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
 
@@ -45,6 +45,8 @@ const REWRITE_LIMITS: RewriteLimits = RewriteLimits { leaves: 4, cuts: 8 };
 pub enum Target<'a> {
     /// LUTs of up to this many inputs, from 3 to 6, and flip-flops with enable and reset.
     Luts(usize),
+    /// The cells of iCE40 FPGAs.
+    Ice40,
     /// The cells of a library.
     Cells(&'a Library),
 }
@@ -186,8 +188,10 @@ pub fn synthesize(
     infer_controls(&mut module);
     let mut network = lower(&module, style_for(target)).map_err(SynthError::Lower)?;
     drop(module);
-    if let Target::Cells(library) = target {
-        adapt_flops(&mut network, library);
+    match target {
+        Target::Luts(_) => {}
+        Target::Ice40 => network = adapt_to_ice40(&network),
+        Target::Cells(library) => adapt_flops(&mut network, library),
     }
     done(Stage::Lower);
     let report = match sweep {
@@ -199,6 +203,7 @@ pub fn synthesize(
     done(Stage::Optimize);
     let (netlist, lost_initial_values) = match target {
         Target::Luts(size) => (map_luts(&network, size, MAX_CUTS), 0),
+        Target::Ice40 => (map_ice40(&network, MAX_CUTS), 0),
         Target::Cells(library) => {
             let lost = network.flops.iter().filter(|flop| flop.initial.is_some()).count();
             (map_cells(&network, library, MAX_CUTS).map_err(SynthError::Map)?, lost)
@@ -219,7 +224,7 @@ pub fn synthesize(
 fn style_for(target: Target<'_>) -> Style {
     let (reads, compare_group) = match target {
         Target::Cells(_) => (Reads::Decoded { index_bits: 5 }, 2),
-        Target::Luts(4) => (Reads::Decoded { index_bits: 4 }, 2),
+        Target::Luts(4) | Target::Ice40 => (Reads::Decoded { index_bits: 4 }, 2),
         Target::Luts(5) => (Reads::Decoded { index_bits: 3 }, 2),
         // One LUT with 6 inputs chooses from four bits, or compares three pairs of bits.
         Target::Luts(6) => (Reads::Tree, 3),
@@ -252,6 +257,7 @@ pub fn count_cells(netlist: &Netlist) -> BTreeMap<String, usize> {
             CellKind::Lut { .. } => "LUT".to_owned(),
             CellKind::Flop { .. } => "flip-flop".to_owned(),
             CellKind::Library { cell, .. } => cell.to_string(),
+            CellKind::Primitive(cell) => cell.kind.clone(),
         };
         *counts.entry(kind).or_insert(0) += 1;
     }

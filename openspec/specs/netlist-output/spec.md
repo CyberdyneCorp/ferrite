@@ -26,3 +26,10 @@ The top module of a netlist SHALL have the name, port names, directions, widths 
 #### Scenario: Ascending range
 - **WHEN** the RTL declares `input [0:7] d`
 - **THEN** the netlist SHALL declare `d` with the same range
+
+### Requirement: Cells of FPGAs
+The JSON writer SHALL write cells of FPGAs with their parameters as strings of binary digits, as Yosys does.
+
+#### Scenario: LUT
+- **WHEN** a netlist for iCE40 FPGAs has a LUT
+- **THEN** its cell SHALL have the parameter `LUT_INIT` with 16 binary digits

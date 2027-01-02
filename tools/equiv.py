@@ -15,6 +15,8 @@ that the check finds errors at all.
 
 No method here can prove large multipliers that are built differently. With --skip, points with matching
 names are left out of the proof. They are only compared for random values, and the result says so.
+
+A register whose name ends in `$inverse` stores the inverse of the one in the source.
 """
 
 import argparse
@@ -33,6 +35,10 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # A register is given by what it stores, its clock, and its asynchronous reset with the value.
 FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
+
+INVERSE = "$inverse"
+# FPGAs whose cells Yosys can describe.
+FPGAS = {"ice40": "read_verilog -defer +/ice40/cells_sim.v"}
 
 PROMISE = re.compile(r"\bparallel_case\b")
 FULL_CASE = "promised_full_case"
@@ -142,6 +148,11 @@ class Design:
                 index = offset + (width - 1 - place if net.get("upto") else place)
                 self.names.setdefault(bit, []).append(f"{name}[{index}]" if width > 1 else name)
         self.add_short_names()
+        self.start = {}
+        for net in module["netnames"].values():
+            values = net.get("attributes", {}).get("init", "")
+            self.start.update({bit: int(value) for bit, value in zip(net["bits"], values[::-1])
+                               if value in "01"})
 
     def add_short_names(self):
         """Yosys puts the blocks of `else if` into one more block, `genblk1`, which the standard does
@@ -168,7 +179,10 @@ class Design:
         for kind, pins in self.flops:
             state, flip = pins["Q"], 0
             names = self.names.get(state, [])
-            if known is not None and not set(names) & known and state in inverse:
+            stored = [name.removesuffix(INVERSE) for name in names if name.endswith(INVERSE)]
+            if known is not None and stored:
+                names, flip = stored, 1
+            elif known is not None and not set(names) & known and state in inverse:
                 names, flip = self.names.get(inverse[state], []), 1
             for name in names:
                 found[name] = (kind, pins, flip)
@@ -180,13 +194,7 @@ class Design:
 
     def initial(self, bit):
         """The value of a register at power-on, or None."""
-        for net in self.module["netnames"].values():
-            values = net.get("attributes", {}).get("init")
-            if values and bit in net["bits"]:
-                value = values[::-1][net["bits"].index(bit):][:1]
-                if value in ("0", "1"):
-                    return int(value)
-        return None
+        return self.start.get(bit)
 
     def value(self, bit):
         """Value and unknown flag of a bit."""
@@ -284,10 +292,11 @@ def constants_of(module, removed, free):
                 guess[state] = 1
 
 
-def pair_up(gold, gate, aig, free):
+def pair_up(gold, gate, aig, free, keeps_start):
     """Everything that must be equal, as name, bit of the source and bit of the netlist.
 
-    Registers in `free` are known not to be constant.
+    Registers in `free` are known not to be constant. `keeps_start` tells whether the cells of the netlist
+    have a value at power-on.
     """
     gold_flops = gold.find_registers(None)
     gate_flops = gate.find_registers(set(gold_flops))
@@ -323,6 +332,10 @@ def pair_up(gold, gate, aig, free):
                       flip_lit(gate.value(b["D"]), flip_b)))
         pairs.append((name + " clock", flip_lit(gold.value(a["C"]), kind_a[0] == "N"),
                       flip_lit(gate.value(b["C"]), kind_b[0] == "N")))
+        start_a, start_b = gold.initial(a["Q"]), gate.initial(b["Q"])
+        if keeps_start and start_a is not None and \
+                (start_b is None or start_a ^ flip_a != start_b ^ flip_b):
+            raise Mismatch(f"the value of {name} at power-on differs")
         if (kind_a[1] is None) != (kind_b[1] is None):
             raise Mismatch(f"the asynchronous reset of {name} differs")
         if kind_a[1]:
@@ -433,9 +446,12 @@ def promises_hold(gold, aig):
     return holds
 
 
-def prove(design, includes, top, netlist, liberty, folder, promised, options):
+def prove(design, includes, top, netlist, target, folder, promised, options):
     timeout = options.timeout
+    liberty = target if isinstance(target, pathlib.Path) else None
     library = f"read_liberty -ignore_miss_func {liberty}; " if liberty else ""
+    if target in FPGAS:
+        library = FPGAS[target] + "; "
     reader = "read_verilog" if netlist.suffix == ".v" else "read_json"
     if netlist.suffix == ".v":
         # Icarus Verilog must accept the netlist too, with the cells as Yosys understands them.
@@ -455,7 +471,8 @@ def prove(design, includes, top, netlist, liberty, folder, promised, options):
         source, mapped = source.result(), mapped.result()
     free = set()
     while True:
-        equal, wrong, detail = compare(source, mapped, folder, promised, free, options)
+        equal, wrong, detail = compare(source, mapped, folder, promised, free, not liberty,
+                                       options)
         # A register that leaves its value is no constant, but may still not matter.
         changing = {name for name in wrong if isinstance(name, Constant)}
         if equal is not False or not changing:
@@ -473,11 +490,11 @@ def differ_at_random(aig, pairs, holds):
             if ((value(a[0]) ^ value(b[0])) | value(b[1])) & ~value(a[1]) & value(holds)]
 
 
-def compare(source, mapped, folder, promised, free, options):
+def compare(source, mapped, folder, promised, free, keeps_start, options):
     """Returns whether the designs are equal, what differs, and a text about it."""
     aig = Aig()
     gold, gate = Design(source, aig), Design(mapped, aig)
-    pairs, registers = pair_up(gold, gate, aig, free)
+    pairs, registers = pair_up(gold, gate, aig, free, keeps_start)
     holds = promises_hold(gold, aig) if promised else 1
     hard = [options.skip is not None and not isinstance(name, Constant)
             and re.search(options.skip, name) is not None for name, _, _ in pairs]
@@ -518,7 +535,8 @@ def top_of(path):
 def check(job):
     design, target, promised, options = job
     liberty = target if isinstance(target, pathlib.Path) else None
-    label = f"{design.stem} {liberty.stem if liberty else f'lut{target}'}"
+    fpga = target in FPGAS
+    label = f"{design.stem} {liberty.stem if liberty else target if fpga else f'lut{target}'}"
     label += " promised" if promised else ""
     start = time.time()
     with tempfile.TemporaryDirectory() as folder:
@@ -531,7 +549,7 @@ def check(job):
             exact = folder / design.name
             exact.write_text(PROMISE.sub("keep_priority", design.read_text(errors="replace")))
             design = exact
-        wanted = ["--liberty", liberty] if liberty else ["--lut", str(target)]
+        wanted = ["--liberty", liberty] if liberty else ["--fpga" if fpga else "--lut", str(target)]
         for pattern in options.dont_use if liberty else []:
             wanted += ["--dont-use", pattern]
         try:
@@ -539,7 +557,7 @@ def check(job):
                 options.timeout)
             if options.sabotage:
                 sabotage(netlist)
-            equal, detail = prove(design, includes, top, netlist, liberty, folder, promised,
+            equal, detail = prove(design, includes, top, netlist, target, folder, promised,
                                   options)
         except Mismatch as problem:
             # A check that cannot run has not found the change either.
@@ -554,6 +572,7 @@ def main():
     parser.add_argument("designs", nargs="*", type=pathlib.Path)
     parser.add_argument("--ferrite", default=ROOT / "target/release/ferrite")
     parser.add_argument("--lut", type=int, nargs="*", default=[3, 4, 5, 6])
+    parser.add_argument("--fpga", nargs="*", default=list(FPGAS), choices=list(FPGAS))
     parser.add_argument("--liberty", type=pathlib.Path, nargs="*",
                         default=[ROOT / "tests/liberty/tiny.lib"])
     parser.add_argument("--dont-use", nargs="*", default=[])
@@ -563,7 +582,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     options = parser.parse_args()
     designs = options.designs or sorted((ROOT / "tests/designs").glob("*.v"))
-    targets = [*options.lut, *(path.resolve() for path in options.liberty)]
+    targets = [*options.lut, *options.fpga, *(path.resolve() for path in options.liberty)]
     jobs = [(design.resolve(), target, promised, options) for design in designs
             for target in targets for promised in (False, True)
             if not promised or PROMISE.search(design.read_text(errors="replace"))]
