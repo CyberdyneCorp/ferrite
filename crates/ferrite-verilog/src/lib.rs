@@ -10,7 +10,7 @@ mod syntax;
 use ferrite_base::{Diagnostics, SourceMap};
 use ferrite_ir::Module;
 
-use syntax::preprocess::Preprocessor;
+use syntax::preprocess::{Preprocessor, is_system};
 
 /// What to compile, apart from the texts.
 pub struct Options<'a> {
@@ -40,11 +40,12 @@ pub struct Compiled {
 pub fn compile(files: Vec<(String, String)>, options: &Options<'_>) -> Compiled {
     let mut problems = Diagnostics::default();
     let mut preprocessor = Preprocessor::new(syntax::keyword::interner(), options.include);
+    let any_system = files.iter().any(|(name, _)| is_system(name));
     for (name, value) in options.defines {
-        preprocessor.define(name, value, &mut problems);
+        preprocessor.define(name, value, any_system, &mut problems);
     }
     for (name, text) in files {
-        preprocessor.file(&name, text, &mut problems);
+        preprocessor.file(&name, text, is_system(&name), &mut problems);
     }
     let (tokens, mut names, sources) = preprocessor.finish();
     let mut module = None;

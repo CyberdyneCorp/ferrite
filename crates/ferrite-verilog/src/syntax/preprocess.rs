@@ -43,6 +43,8 @@ pub(crate) struct Preprocessor<'a> {
     macros: FxHashMap<Symbol, Macro>,
     conditions: Vec<Condition>,
     out: Vec<Token>,
+    /// Whether the text that is read now is SystemVerilog.
+    system: bool,
 }
 
 impl<'a> Preprocessor<'a> {
@@ -54,18 +56,32 @@ impl<'a> Preprocessor<'a> {
             macros: FxHashMap::default(),
             conditions: Vec::new(),
             out: Vec::new(),
+            system: false,
         }
     }
 
     /// Defines a macro as if by `` `define ``.
-    pub(crate) fn define(&mut self, name: &str, value: &str, problems: &mut Diagnostics) {
+    pub(crate) fn define(
+        &mut self,
+        name: &str,
+        value: &str,
+        system: bool,
+        problems: &mut Diagnostics,
+    ) {
         let text = format!("`define {name} {value}\n");
-        self.file("<command line>", text, problems);
+        self.file("<command line>", text, system, problems);
     }
 
     /// Reads a file. Macros stay defined for the next one.
-    pub(crate) fn file(&mut self, name: &str, text: String, problems: &mut Diagnostics) {
-        if let Err(problem) = self.read(name, text, 0) {
+    /// `system` tells whether it is SystemVerilog, and so are the files that it includes.
+    pub(crate) fn file(
+        &mut self,
+        name: &str,
+        text: String,
+        system: bool,
+        problems: &mut Diagnostics,
+    ) {
+        if let Err(problem) = self.read(name, text, system, 0) {
             problems.push(problem);
         }
         if let Some(open) = self.conditions.first() {
@@ -85,11 +101,12 @@ impl<'a> Preprocessor<'a> {
         self.conditions.last().is_none_or(|condition| condition.active)
     }
 
-    fn read(&mut self, name: &str, text: String, depth: usize) -> Result<()> {
+    fn read(&mut self, name: &str, text: String, system: bool, depth: usize) -> Result<()> {
         let Some((text, base)) = self.sources.add(name, text) else {
             return Err(Diagnostic::error(Span::default(), "the source is larger than 4 GiB"));
         };
-        let mut lexer = Lexer::new(text, base);
+        self.system = system;
+        let mut lexer = Lexer::new(text, base, system);
         loop {
             let token = match lexer.next(&mut self.names, false) {
                 Ok(token) => token,
@@ -123,10 +140,15 @@ impl<'a> Preprocessor<'a> {
         depth: usize,
     ) -> Result<()> {
         let text = self.names.name(name).to_owned();
-        if self.condition(lexer, &text, span)? || !self.active() {
+        let subject = if takes_name(&text) { Some(self.macro_name(lexer, span)?) } else { None };
+        if self.condition(&text, subject, span)? || !self.active() {
             return Ok(());
         }
         match text.as_str() {
+            "undefineall" => {
+                self.macros.clear();
+                Ok(())
+            }
             "define" => self.read_define(lexer, span),
             "undef" => {
                 let name = self.macro_name(lexer, span)?;
@@ -146,11 +168,25 @@ impl<'a> Preprocessor<'a> {
             | "default_decay_time"
             | "default_trireg_strength" => self.rest_of_line(lexer).map(|_| ()),
             "default_nettype" => self.default_nettype(lexer, span),
+            "__FILE__" | "__LINE__" => self.emit_place(&text, span),
             _ => {
                 let arguments = self.arguments(lexer, name, span)?;
                 self.expand(name, arguments, span, 0)
             }
         }
+    }
+
+    /// The name of the file or the number of the line.
+    fn emit_place(&mut self, what: &str, span: Span) -> Result<()> {
+        let place = self.sources.locate(span.lo);
+        let (file, line) =
+            place.map_or((String::new(), 0), |place| (place.file.to_owned(), place.line));
+        let kind = if what == "__FILE__" {
+            TokenKind::Text(self.names.intern(&file))
+        } else {
+            TokenKind::Decimal(self.names.intern(&line.to_string()))
+        };
+        self.emit(Token { kind, span })
     }
 
     /// Passes the directive on to the parser, as a token of its own before the kind of net.
@@ -167,12 +203,12 @@ impl<'a> Preprocessor<'a> {
     }
 
     /// Handles directives that choose which lines are read. Returns whether this was one.
-    fn condition(&mut self, lexer: &mut Lexer, text: &str, span: Span) -> Result<bool> {
+    fn condition(&mut self, text: &str, name: Option<Symbol>, span: Span) -> Result<bool> {
+        let defined = name.is_some_and(|name| self.macros.contains_key(&name));
         match text {
             "ifdef" | "ifndef" => {
-                let name = self.macro_name(lexer, span)?;
                 let outer = self.active();
-                let holds = self.macros.contains_key(&name) == (text == "ifdef");
+                let holds = defined == (text == "ifdef");
                 self.conditions.push(Condition {
                     outer,
                     taken: holds,
@@ -180,11 +216,7 @@ impl<'a> Preprocessor<'a> {
                     span,
                 });
             }
-            "elsif" => {
-                let name = self.macro_name(lexer, span)?;
-                let defined = self.macros.contains_key(&name);
-                self.next_branch(defined, text, span)?;
-            }
+            "elsif" => self.next_branch(defined, text, span)?,
             "else" => self.next_branch(true, text, span)?,
             "endif" => {
                 if self.conditions.pop().is_none() {
@@ -235,7 +267,10 @@ impl<'a> Preprocessor<'a> {
         let Some(text) = (self.include)(&path) else {
             return Err(Diagnostic::error(span, format!("cannot find the file {path:?}")));
         };
-        self.read(&path, text, depth + 1)
+        let outer = self.system;
+        self.read(&path, text, outer || is_system(&path), depth + 1)?;
+        self.system = outer;
+        Ok(())
     }
 
     fn read_define(&mut self, lexer: &mut Lexer, span: Span) -> Result<()> {
@@ -300,15 +335,35 @@ impl<'a> Preprocessor<'a> {
         if depth >= MAX_EXPANSIONS {
             return Err(Diagnostic::error(span, "macros are nested too deeply"));
         }
-        let body = bind(self.find_macro(name, span)?, arguments, span)?;
+        let parts = bind(self.find_macro(name, span)?, arguments, span)?;
+        let body = self.join(parts, span)?;
         let mut at = 0;
         while let Some(token) = body.get(at) {
             at += 1;
             let TokenKind::Directive(inner) = token.kind else {
                 // Problems are shown where the macro is used.
-                self.emit(Token { kind: token.kind, span })?;
+                if self.active() {
+                    self.emit(Token { kind: token.kind, span })?;
+                }
                 continue;
             };
+            let text = self.names.name(inner).to_owned();
+            let subject = if takes_name(&text) {
+                at += 1;
+                match body.get(at - 1).map(|token| token.kind) {
+                    Some(TokenKind::Name(name) | TokenKind::Keyword(name)) => Some(name),
+                    _ => return Err(Diagnostic::error(span, "expected a name after `ifdef")),
+                }
+            } else {
+                None
+            };
+            if self.condition(&text, subject, span)? || !self.active() {
+                continue;
+            }
+            if matches!(text.as_str(), "__FILE__" | "__LINE__") {
+                self.emit_place(&text, span)?;
+                continue;
+            }
             let mut arguments = Vec::new();
             if self.find_macro(inner, span)?.parameters.is_some() {
                 if !body.get(at).is_some_and(|next| is(next, "(")) {
@@ -322,6 +377,72 @@ impl<'a> Preprocessor<'a> {
         }
         Ok(())
     }
+
+    /// Joins the tokens around a pair of backticks, and makes texts of what stands between quotes
+    /// with backticks.
+    fn join(&mut self, tokens: Vec<Token>, span: Span) -> Result<Vec<Token>> {
+        let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+        let mut tokens = tokens.into_iter();
+        while let Some(token) = tokens.next() {
+            if token.kind == TokenKind::Quote {
+                let inside: Vec<_> =
+                    tokens.by_ref().take_while(|token| token.kind != TokenKind::Quote).collect();
+                let text = self.text_of(&inside);
+                out.push(Token { kind: TokenKind::Text(self.names.intern(&text)), span });
+            } else if is(&token, "``") {
+                let Some(next) = tokens.next() else { break };
+                let pair: Vec<_> = out.pop().into_iter().chain([next]).collect();
+                let text: String = pair.iter().map(|&one| self.text_of(&[one])).collect();
+                let mut lexer = Lexer::new(text.as_str().into(), 0, self.system);
+                let joined = lexer.next(&mut self.names, false)?;
+                if lexer.next(&mut self.names, false)?.kind != TokenKind::End {
+                    let message = format!("`{text}` is not one word");
+                    return Err(Diagnostic::error(span, message));
+                }
+                out.push(Token { kind: joined.kind, span });
+            } else {
+                out.push(token);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Tokens as text, with a blank where the source has one.
+    fn text_of(&self, tokens: &[Token]) -> String {
+        let mut text = String::new();
+        for (at, token) in tokens.iter().enumerate() {
+            if at > 0 && tokens[at - 1].span.hi < token.span.lo {
+                text.push(' ');
+            }
+            match token.kind {
+                TokenKind::Directive(_) => text.push('`'),
+                TokenKind::Based { .. } => text.push('\''),
+                _ => {}
+            }
+            match token.kind {
+                TokenKind::Based { base, signed, digits } => {
+                    text.push_str(if signed { "s" } else { "" });
+                    text.push(char::from(base));
+                    text.push_str(self.names.name(digits));
+                }
+                TokenKind::Fill(digit) => text.extend(['\'', char::from(digit)]),
+                TokenKind::Punct(punct) => text.push_str(&punct.text()),
+                kind => text.push_str(kind.symbol().map_or("", |name| self.names.name(name))),
+            }
+        }
+        text
+    }
+}
+
+/// Whether a file name is one of SystemVerilog.
+pub(crate) fn is_system(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".sv") || name.ends_with(".svh")
+}
+
+/// Whether a directive tests the name that follows.
+fn takes_name(directive: &str) -> bool {
+    matches!(directive, "ifdef" | "ifndef" | "elsif")
 }
 
 fn is(token: &Token, text: &str) -> bool {
@@ -329,7 +450,7 @@ fn is(token: &Token, text: &str) -> bool {
 }
 
 fn nest(depth: usize, token: &Token) -> usize {
-    if ["(", "[", "{"].iter().any(|open| is(token, open)) {
+    if ["(", "[", "{", "'{"].iter().any(|open| is(token, open)) {
         depth + 1
     } else if [")", "]", "}"].iter().any(|close| is(token, close)) {
         depth.saturating_sub(1)
@@ -400,9 +521,22 @@ fn bind(definition: &Macro, arguments: Vec<Vec<Token>>, span: Span) -> Result<Ve
         values.insert(*name, value);
     }
     let mut out = Vec::new();
+    let mut empty = false;
     for token in &definition.body {
+        if is(token, "``") && empty {
+            // Nothing stands before it, so the next token stays as it is.
+            empty = false;
+            continue;
+        }
+        empty = false;
         match token.kind {
-            TokenKind::Name(name) if values.contains_key(&name) => out.extend(values[&name]),
+            TokenKind::Name(name) if values.contains_key(&name) => {
+                empty = values[&name].is_empty();
+                if empty && out.last().is_some_and(|last| is(last, "``")) {
+                    out.pop();
+                }
+                out.extend(values[&name]);
+            }
             _ => out.push(*token),
         }
     }

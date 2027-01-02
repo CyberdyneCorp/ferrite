@@ -70,3 +70,11 @@ fn digits_from_macros() {
                   assign y = {8'd`TEN, 8'h `LETTERS, 8'h`MASK, `SIZED(7)}; endmodule";
     assert_eq!(output(source), "0000101011111110101011110111");
 }
+
+/// Regression: in a list, only the first parameter had the type that stands before it.
+#[test]
+fn parameters_in_a_list_share_their_type() {
+    let source = "module top #(parameter [3:0] A = 1, B = 20) (output [7:0] y);
+                  assign y = {A, B}; endmodule";
+    assert_eq!(output(source), "00010100");
+}

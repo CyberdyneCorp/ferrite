@@ -10,21 +10,28 @@ mod branch;
 mod declare;
 mod expression;
 mod finish;
+mod flow;
 mod mask;
 mod process;
 mod routine;
 mod scope;
 mod statement;
+mod typed;
+mod types;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use ferrite_base::{Diagnostic, Diagnostics, Interner, Span, Symbol};
 use ferrite_ir::{Bits, Module, Register, Value, WireId};
 use rustc_hash::FxHashMap;
 
-use crate::syntax::tree::{Expr, Gate, ModuleTree, PortDirection, Routine, Sensitivity, Stmt};
+use crate::syntax::tree::{
+    Design, Expr, Gate, Item, ModuleTree, PackageTree, PortDirection, Routine, Sensitivity, Stmt,
+};
 use mask::Mask;
 use process::Layer;
+use types::Type;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 type ScopeId = usize;
@@ -40,8 +47,9 @@ enum Entity {
     Variable(VariableId),
     Constant {
         bits: Bits,
-        signed: bool,
+        data_type: Rc<Type>,
     },
+    Type(Rc<Type>),
     Routine(RoutineId),
     Scope(ScopeId),
     /// The copies of a block in a generate loop.
@@ -52,6 +60,10 @@ enum Entity {
 struct Scope {
     parent: Option<ScopeId>,
     names: FxHashMap<Symbol, Entity>,
+    /// Packages of which every name is visible.
+    imports: Vec<ScopeId>,
+    /// Names that come from a package, with its scope.
+    imported: FxHashMap<Symbol, ScopeId>,
     /// Path before the names inside, with the last point.
     path: String,
     implicit_wires: bool,
@@ -72,17 +84,17 @@ struct Drive {
 struct Variable {
     name: String,
     span: Span,
+    data_type: Rc<Type>,
     /// Width of one element.
     width: u32,
-    signed: bool,
-    left: i64,
-    right: i64,
     /// Ranges of an array.
     dimensions: Vec<(i64, i64)>,
     /// Width of all elements.
     total: u32,
-    /// Whether procedures assign it.
+    /// Whether procedures may assign it.
     variable: bool,
+    /// Whether a continuous assignment or an instance may drive it.
+    net: bool,
     temporary: bool,
     direction: Option<PortDirection>,
     drives: Vec<Drive>,
@@ -96,11 +108,50 @@ struct Variable {
     latches: Vec<(Mask, Span)>,
 }
 
+impl Variable {
+    /// A wire without drivers.
+    fn new(name: String, span: Span, data_type: Rc<Type>) -> Self {
+        let mut dimensions = Vec::new();
+        let mut element = &data_type;
+        while let Some((left, right, inner)) = element.unpacked() {
+            dimensions.push((left, right));
+            element = inner;
+        }
+        Self {
+            name,
+            span,
+            width: element.width,
+            dimensions,
+            total: data_type.width,
+            data_type,
+            variable: false,
+            net: true,
+            temporary: false,
+            direction: None,
+            drives: Vec::new(),
+            initial: None,
+            any_on_collision: false,
+            read: false,
+            latches: Vec::new(),
+        }
+    }
+}
+
+/// A port of a routine.
+#[derive(Clone, Copy)]
+struct RoutinePort<'a> {
+    direction: PortDirection,
+    name: Symbol,
+    variable: VariableId,
+    /// The value without an argument.
+    default: Option<&'a Expr>,
+}
+
 struct RoutineInfo<'a> {
     tree: &'a Routine,
     scope: ScopeId,
     /// Variables of the ports, in order.
-    ports: Vec<(PortDirection, VariableId)>,
+    ports: Vec<RoutinePort<'a>>,
     /// All variables inside.
     locals: Vec<VariableId>,
     result: Option<VariableId>,
@@ -122,10 +173,23 @@ enum Work<'a> {
     Initial { scope: ScopeId, body: &'a Stmt },
 }
 
+/// A package, whose names are declared when something first needs one.
+struct Package<'a> {
+    tree: &'a PackageTree,
+    scope: Option<ScopeId>,
+    /// Whether its names are all declared.
+    ready: bool,
+}
+
 struct Elaborator<'a> {
     names: &'a mut Interner,
     problems: &'a mut Diagnostics,
     modules: FxHashMap<Symbol, &'a ModuleTree>,
+    packages: FxHashMap<Symbol, Package<'a>>,
+    /// The scope of what stands outside of modules and packages.
+    unit: ScopeId,
+    /// Values of input ports that an instance leaves out.
+    defaults: FxHashMap<VariableId, &'a Expr>,
     scopes: Vec<Scope>,
     variables: Vec<Variable>,
     routines: Vec<RoutineInfo<'a>>,
@@ -137,6 +201,14 @@ struct Elaborator<'a> {
     block_scopes: FxHashMap<(*const Stmt, ScopeId), ScopeId>,
     /// Iterations of loops in the running procedure.
     iterations: u32,
+    /// Loops that are running in the procedure or routine.
+    loops: u32,
+    /// Conditions around the running statement that come from leaving early.
+    guards: u32,
+    /// Variables that tell whether a statement left, by [`flow::Exit`].
+    exits: [Option<VariableId>; 3],
+    /// Results of the routines that are running.
+    results: Vec<Option<VariableId>>,
     /// Functions that are running, which may only assign their own variables.
     functions: u32,
     /// Whether `z` may appear: in the patterns of case statements, and in constants for them.
@@ -147,23 +219,33 @@ struct Elaborator<'a> {
 
 /// Elaborates a design. Without `top`, the only module that no other one uses is taken.
 pub(crate) fn elaborate(
-    trees: &[ModuleTree],
+    design: &Design,
     top: Option<&str>,
     names: &mut Interner,
     problems: &mut Diagnostics,
 ) -> Option<Module> {
     let mut modules: FxHashMap<Symbol, &ModuleTree> = FxHashMap::default();
-    for tree in trees {
+    for tree in &design.modules {
         if modules.insert(tree.name, tree).is_some() {
             let name = names.name(tree.name);
             problems.error(tree.span, format!("the module `{name}` is defined twice"));
         }
     }
-    let top = declare::find_top(trees, top, names, problems)?;
+    let mut packages: FxHashMap<Symbol, Package<'_>> = FxHashMap::default();
+    for tree in &design.packages {
+        if packages.insert(tree.name, Package { tree, scope: None, ready: false }).is_some() {
+            let name = names.name(tree.name);
+            problems.error(tree.span, format!("the package `{name}` is defined twice"));
+        }
+    }
+    let top = declare::find_top(&design.modules, top, names, problems)?;
     let mut elaborator = Elaborator {
         names,
         problems,
         modules,
+        packages,
+        unit: 0,
+        defaults: FxHashMap::default(),
         scopes: Vec::new(),
         variables: Vec::new(),
         routines: Vec::new(),
@@ -172,11 +254,15 @@ pub(crate) fn elaborate(
         layers: Vec::new(),
         block_scopes: FxHashMap::default(),
         iterations: 0,
+        loops: 0,
+        guards: 0,
+        exits: [None; 3],
+        results: Vec::new(),
         functions: 0,
         z_allowed: false,
         register_places: Vec::new(),
     };
-    elaborator.run(top);
+    elaborator.run(&design.items, top);
     (!elaborator.problems.has_errors()).then_some(elaborator.out)
 }
 
@@ -185,8 +271,10 @@ fn error<T>(span: Span, message: impl Into<String>) -> Result<T> {
 }
 
 impl<'a> Elaborator<'a> {
-    fn run(&mut self, top: &'a ModuleTree) {
+    fn run(&mut self, items: &'a [Item], top: &'a ModuleTree) {
         self.out.name = self.names.name(top.name).to_owned();
+        self.unit = self.add_scope(None, String::new());
+        self.declare_items(items, self.unit, &mut Vec::new(), 0);
         let scope = match self.declare_module(top, Vec::new(), String::new(), 0) {
             Ok(scope) => scope,
             Err(problem) => return self.problems.push(problem),
@@ -202,6 +290,8 @@ impl<'a> Elaborator<'a> {
             self.layers.clear();
             self.iterations = 0;
             self.functions = 0;
+            (self.loops, self.guards) = (0, 0);
+            self.results.clear();
             if let Err(problem) = self.evaluate(&item, span) {
                 self.problems.push(problem);
             }
@@ -215,23 +305,27 @@ impl<'a> Elaborator<'a> {
         match *item {
             Work::Assign { scope, target, value } => self.continuous(target, value, scope, span),
             Work::Declared { scope, variable, value } => {
-                let value = self.sized(value, scope, self.variables[variable].total)?;
+                let data_type = self.variables[variable].data_type.clone();
+                let value = self.typed(value, scope, &data_type)?;
                 self.drive_all(variable, value, span);
                 Ok(())
             }
             Work::Initialized { scope, variable, value } => {
-                let value = self.sized(value, scope, self.variables[variable].total)?;
+                let data_type = self.variables[variable].data_type.clone();
+                let value = self.typed(value, scope, &data_type)?;
                 self.initialize(variable, value, &Mask::All, span)
             }
             Work::Input { scope, port, value } => {
-                let value = self.sized(value, scope, self.variables[port].total)?;
+                let data_type = self.variables[port].data_type.clone();
+                let value = self.typed(value, scope, &data_type)?;
                 self.drive_all(port, value, span);
                 Ok(())
             }
             Work::Output { scope, port, target } => {
                 let value = self.read(port);
-                let signed = self.variables[port].signed;
-                self.drive_target(target, value, signed, scope, span)
+                let data_type = self.variables[port].data_type.clone();
+                let value = self.convert_for(target, value, &data_type, scope)?;
+                self.drive_target(target, value, scope, span)
             }
             Work::Gate { scope, gate } => self.gate(gate, scope, span),
             Work::Always { scope, sensitivity: Sensitivity::Any, body } => {

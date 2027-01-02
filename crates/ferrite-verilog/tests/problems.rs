@@ -7,7 +7,12 @@ use proptest::prelude::*;
 
 /// The messages for a source, and whether there is a design.
 fn problems(source: &str) -> (String, bool) {
-    let files = vec![("test.v".to_owned(), source.to_owned())];
+    problems_in("test.v", source)
+}
+
+/// The same for a file with this name, whose ending decides the language.
+fn problems_in(name: &str, source: &str) -> (String, bool) {
+    let files = vec![(name.to_owned(), source.to_owned())];
     let compiled = compile(files, &Options { top: None, defines: &[], include: &|_| None });
     let messages = compiled.problems.list().iter().map(|one| one.render(&compiled.sources));
     (messages.collect(), compiled.module.is_some())
@@ -15,7 +20,11 @@ fn problems(source: &str) -> (String, bool) {
 
 /// Checks that a source is refused with a message that has all `parts`.
 fn refused(source: &str, parts: &[&str]) {
-    let (messages, accepted) = problems(source);
+    refused_in("test.v", source, parts);
+}
+
+fn refused_in(name: &str, source: &str, parts: &[&str]) {
+    let (messages, accepted) = problems_in(name, source);
     assert!(!accepted, "accepted: {source}");
     for part in parts {
         assert!(messages.contains(part), "no {part:?} in:\n{messages}");
@@ -69,6 +78,78 @@ fn several_drivers_are_errors() {
 }
 
 #[test]
+fn unsupported_systemverilog_is_an_error() {
+    for (source, parts) in [
+        ("interface bus;\nlogic a;\nendinterface", ["test.sv:1:", "interface"]),
+        ("module t(output logic q);\nclass c; endclass\nendmodule", ["test.sv:2:", "class"]),
+        (
+            "module t(input e, d, output logic q);\nalways_latch if (e) q = d;\nendmodule",
+            ["test.sv:2:", "latch"],
+        ),
+        (
+            "module t(input e, d, output logic q);\nalways_comb if (e) q = d;\nendmodule",
+            ["`q`", "latch"],
+        ),
+        ("module t(output logic q);\nreal r;\nendmodule", ["test.sv:2:", "real"]),
+        (
+            "module t(input a, output logic q);\nassign q = a;\nalways_comb q = a;\nendmodule",
+            ["`q`", "driver"],
+        ),
+        (
+            "module t(output logic q);\nassign q = missing::A;\nendmodule",
+            ["test.sv:2:", "`missing`"],
+        ),
+        (
+            "package p;\nendpackage\nmodule t(output logic q);\nassign q = p::A;\nendmodule",
+            ["test.sv:4:", "`A`"],
+        ),
+        ("module t(output logic [1:0] q[2]);\nassign q = '{2'd1};\nendmodule", ["test.sv:2:", ""]),
+        (
+            "module t(output logic [1:0] q);\nassign q = '{1, 1};\nassign q[0] = '{1};\nendmodule",
+            ["test.sv:", ""],
+        ),
+        ("module t;\nif (1) $fatal(1, \"bad width\");\nendmodule", ["test.sv:2:", "bad width"]),
+        (
+            "module t(output logic q);\nalways_comb begin break; q = 1; end\nendmodule",
+            ["test.sv:2:", "loop"],
+        ),
+        (
+            "module t(output logic q);\nalways_comb begin q = 1; return; end\nendmodule",
+            ["test.sv:2:", "return"],
+        ),
+        ("module u(input a);\nendmodule\nmodule t;\nu i(.*);\nendmodule", ["test.sv:4:", "`a`"]),
+    ] {
+        refused_in("test.sv", source, &parts);
+    }
+}
+
+#[test]
+fn names_in_several_packages_are_ambiguous() {
+    let source = "package a; localparam X = 1; endpackage\npackage b; localparam X = 2; endpackage\n\
+                  module t(output logic [1:0] q);\nimport a::*;\nimport b::*;\n";
+    refused_in("test.sv", &format!("{source}assign q = X;\nendmodule"), &["test.sv:6:", "`X`"]);
+    let (messages, accepted) =
+        problems_in("test.sv", &format!("{source}import b::X;\nassign q = X;\nendmodule"));
+    assert!(accepted, "{messages}");
+    refused_in(
+        "test.sv",
+        "package a; import b::*; localparam X = Y; endpackage\n\
+         package b; import a::*; localparam Y = X; endpackage\n\
+         module t(output logic q); assign q = a::X; endmodule",
+        &["package"],
+    );
+}
+
+/// The words of SystemVerilog are names in Verilog.
+#[test]
+fn the_file_name_decides_the_language() {
+    let source = "module t(input logic, output q);\nassign q = logic;\nendmodule";
+    assert!(problems(source).1, "{}", problems(source).0);
+    refused_in("test.sv", source, &["test.sv:"]);
+    refused("module t(output logic q);\nendmodule", &["test.v:1:"]);
+}
+
+#[test]
 fn endless_loops_and_recursion_are_errors() {
     refused(
         "module t(output reg q);\ninteger i;\nalways @* begin q = 0; for (i = 0; i < 1; i = i) \
@@ -104,11 +185,16 @@ fn deep_nesting_is_an_error() {
     }
 }
 
-const SEEDS: [&str; 4] = [
+const SEEDS: [&str; 9] = [
     include_str!("../../../tests/designs/hierarchy.v"),
     include_str!("../../../tests/designs/procedures.v"),
     include_str!("../../../tests/designs/cases.v"),
     include_str!("../../../tests/designs/memories.v"),
+    include_str!("../../../tests/designs_sv/sv_arrays.sv"),
+    include_str!("../../../tests/designs_sv/sv_flow.sv"),
+    include_str!("../../../tests/designs_sv/sv_modules.sv"),
+    include_str!("../../../tests/designs_sv/sv_operators.sv"),
+    include_str!("../../../tests/designs_sv/sv_types.sv"),
 ];
 
 /// Splits a source into words and single characters, which can be mixed anew.
@@ -125,7 +211,7 @@ fn pieces(source: &str) -> Vec<&str> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 800, ..ProptestConfig::default() })]
 
     /// Sources with exchanged, repeated and missing pieces may be refused, but nothing may crash.
     #[test]
@@ -146,11 +232,12 @@ proptest! {
                 _ => list.truncate(at.max(1)),
             }
         }
-        problems(&list.concat());
+        problems_in(if seed < 4 { "test.v" } else { "test.sv" }, &list.concat());
     }
 
     #[test]
     fn random_text_does_not_crash(text in "\\PC{0,200}") {
         problems(&text);
+        problems_in("test.sv", &text);
     }
 }

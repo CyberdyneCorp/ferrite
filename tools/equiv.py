@@ -36,6 +36,7 @@ import concurrent.futures
 import dataclasses
 import copy
 import functools
+import itertools
 import json
 import os
 import pathlib
@@ -49,6 +50,8 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # A register is given by what it stores, its clock, and its asynchronous reset with the value.
+# A flip-flop that takes its value from a pin while a signal is active, as an asynchronous reset does.
+LOADED = re.compile(r"\$_ALDFF_([NP])([NP])_$")
 FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
 
 INVERSE = "$inverse"
@@ -163,9 +166,11 @@ class Design:
         self.flops, gates = [], {}
         for cell in module["cells"].values():
             pins = {name: bits[0] for name, bits in cell["connections"].items() if bits}
-            kind = FLOP.match(cell["type"])
+            kind, loaded = FLOP.match(cell["type"]), LOADED.match(cell["type"])
             if kind:
                 self.flops.append((kind.groups(), pins))
+            elif loaded and pins["AD"] in ("0", "1"):
+                self.flops.append(((*loaded.groups(), pins["AD"]), {**pins, "R": pins["L"]}))
             elif cell["type"] in (clock_gates or {}):
                 clock, enable, output = (pins[pin] for pin in clock_gates[cell["type"]])
                 gates[output] = clock, enable
@@ -1066,6 +1071,48 @@ def to_gates(read, top, out, timeout, verify="", memory=""):
         raise Mismatch(f"{out} is incomplete, perhaps as its disk is full") from error
 
 
+def arrays_of(tree, path=()):
+    """Yields the name and the type of each array in the syntax tree of slang, as `logic[3:0]$[0:1]`."""
+    for member in tree.get("members", []):
+        kind, name = member["kind"], member.get("name", "")
+        if kind == "Instance":
+            yield from arrays_of(member["body"], (*path, name))
+        elif kind == "GenerateBlock":
+            yield from arrays_of(member, (*path, name) if name else path)
+        elif kind == "GenerateBlockArray":
+            for block in member.get("members", []):
+                if block["kind"] == "GenerateBlock":
+                    index = int(block["constructIndex"]) if "constructIndex" in block else 0
+                    value = next((one["value"] for one in block.get("members", [])
+                                  if one["kind"] == "Parameter" and one.get("isLocal")), index)
+                    yield from arrays_of(block, (*path, f"{name}[{value}]"))
+        elif kind in ("Variable", "Net") and "$[" in str(member.get("type")):
+            yield ".".join((*path, name)), member["type"]
+
+
+def name_elements(module, design, includes, top, folder):
+    """Names the elements of arrays that the judge has as one word. The first one is its highest part."""
+    tree = folder / "tree.json"
+    run(["slang", "-q", "--single-unit", "--disable-instance-caching", "-I", includes, "--top", top, "--ast-json", tree, design], 600)
+    (body,) = [one["body"] for one in json.loads(tree.read_text())["design"]["members"]
+               if one["kind"] == "Instance"]
+    for name, shape in arrays_of(body):
+        net = module["netnames"].get(name)
+        if net is None:
+            continue
+        element, dimensions = shape.rsplit("$", 1)
+        bounds = [tuple(map(int, pair)) for pair in re.findall(r"\[(-?\d+):(-?\d+)\]", dimensions)]
+        indices = list(itertools.product(*(range(a, b + 1) if a <= b else range(a, b - 1, -1)
+                                           for a, b in bounds)))
+        width = len(net["bits"]) // len(indices)
+        plain = re.fullmatch(r"(?:logic|reg|bit)(?: signed)?\[(-?\d+):(-?\d+)\]", element)
+        left, right = map(int, plain.groups()) if plain else (width - 1, 0)
+        for place, index in enumerate(reversed(indices)):
+            module["netnames"][name + "".join(f"[{at}]" for at in index)] = {
+                "bits": net["bits"][place * width:(place + 1) * width],
+                "offset": min(left, right), "upto": int(left < right)}
+
+
 def promises_hold(gold, aig):
     """Whether at most one arm of each parallel case matches."""
     holds = 1
@@ -1132,7 +1179,11 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
     rams = block_rams(netlist), lut_rams(netlist)
     processes, renamed = folder / "source.il", folder / "source.v"
     renamed.write_text(re.sub(r"\bfull_case\b", FULL_CASE, design.read_text(errors="replace")))
-    run(["yosys", "-q", "-p", f"read_verilog -I {includes} {renamed}; hierarchy -check -top {top}; "
+    if design.suffix == ".sv":
+        source = f"read_slang --single-unit --ignore-assertions -I {includes} --top {top} {design}"
+    else:
+        source = f"read_verilog -I {includes} {renamed}"
+    run(["yosys", "-q", "-p", f"{source}; hierarchy -check -top {top}; "
          f"write_rtlil {readable_names()} {processes}"], timeout)
     processes.write_text(unknown_without_match(processes.read_text()))
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
@@ -1143,6 +1194,8 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
                              # Joins the write ports that the model of a block RAM has for each bit.
                              "memory_share; ")
         source, mapped = source.result(), mapped.result()
+    if design.suffix == ".sv":
+        name_elements(source, design, includes, top, folder)
     free = set()
     may_collide = not ANY_ON_COLLISION.search(design.read_text(errors="replace"))
     while True:
@@ -1283,7 +1336,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=50)
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     options = parser.parse_args()
-    designs = options.designs or sorted((ROOT / "tests/designs").glob("*.v"))
+    designs = options.designs or [
+        *sorted((ROOT / "tests/designs").glob("*.v")), *sorted((ROOT / "tests/designs_sv").glob("*.sv"))]
     jobs = [(design.resolve(), target, promised, options) for design in designs
             for target in targets_of(design, options) for promised in (False, True)
             if not promised or PROMISE.search(design.read_text(errors="replace"))]

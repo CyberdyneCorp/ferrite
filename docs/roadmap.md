@@ -30,7 +30,9 @@ adds buffers and clock gates, and chooses strengths. Clock periods are 39 to 54 
 area. LibreLane finishes the layout of PicoRV32 without errors at 20 ns. At 5 ns, its layout is 29 % faster than with
 Yosys, in the same area.
 
-M5 may move before M3 and M4 if users need SystemVerilog sooner.
+M5 has started: the core of [Ibex](https://github.com/lowRISC/ibex) synthesizes from its original source and is proven equal for
+LUTs, iCE40, ECP5 and sky130, with its slow multiplier. What is left is Ibex with its register file and clock gate,
+which needs a latch, and interfaces. Ibex also needs up to 10 % more area than with Yosys, the first design that does.
 
 T1 is done. Starting runs when a file changes, and browsing the netlist, may follow. The libraries stay
 free of it, so that they still build for browsers.
@@ -40,7 +42,7 @@ free of it, so that they still build for browsers.
 Everyday checks use PicoRV32, a small RISC-V core that synthesizes in well under a second. The core of
 [biRISC-V](https://github.com/ultraembedded/biriscv) is five times as large and issues two instructions at once.
 Its proofs take more than ten minutes, so `just biriscv` runs before a milestone is closed, and is not part
-of `just ci` or of CI. Its caches are left out so far.
+of `just ci` or of CI. Its caches are left out so far. `just ibex` does the same for Ibex in about two minutes.
 
 ## Where WebGPU helps
 

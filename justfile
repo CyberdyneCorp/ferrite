@@ -84,3 +84,14 @@ biriscv: external
     python3 tools/bench.py target/external/riscv_core.v --top riscv_core --lut 6 --runs 1
     python3 tools/bench.py target/external/riscv_core.v --top riscv_core --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --runs 1
     python3 tools/equiv.py target/external/riscv_core.v --lut 4 6 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --skip 'u_mul.result_e2_q.* data' --timeout 900 --jobs 3
+
+# Compares the SystemVerilog core Ibex with Yosys, and proves the results. With its fast multiplier, only a part can be proven.
+# Needs a Yosys with `read_slang`.
+ibex: external
+    cargo build --release
+    python3 tools/fetch.py ibex
+    python3 tools/bench.py target/external/ibex/ibex.sv --top ibex_core --runs 2
+    python3 tools/bench.py target/external/ibex/ibex.sv --top ibex_core --lut 6 --runs 2
+    python3 tools/bench.py target/external/ibex/ibex.sv --top ibex_core --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --runs 2
+    python3 tools/equiv.py target/external/ibex/ibex_slow_multiplier.sv --lut 4 6 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --timeout 200 --jobs 5
+    python3 tools/equiv.py target/external/ibex/ibex.sv --lut 4 --fpga --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --skip 'mult|imd_val|mac_res|alu|rdata|wdata|adder' --timeout 200

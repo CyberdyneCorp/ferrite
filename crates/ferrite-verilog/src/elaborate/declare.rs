@@ -1,13 +1,16 @@
 //! Declares everything in a module, and expands instances and generate blocks.
 
+use std::rc::Rc;
+
 use ferrite_base::{Diagnostics, Interner, Span, Symbol};
 use ferrite_ir::Bits;
 
-use super::{Elaborator, Entity, MAX_BITS, Result, ScopeId, Variable, VariableId, Work, error};
+use super::types::Type;
+use super::{Elaborator, Entity, Result, ScopeId, Variable, VariableId, Work, error};
 use crate::syntax::keyword as kw;
 use crate::syntax::tree::{
     CaseKind, Connection, DataType, Declaration, Declarator, Expr, ExprKind, GenerateBlock,
-    Instance, Item, ItemKind, ModuleTree, Parameter, PortDirection, Range,
+    Instance, Item, ItemKind, ModuleTree, Parameter, PortDirection, TypeKind,
 };
 
 /// Modules inside modules.
@@ -15,8 +18,24 @@ const MAX_HIERARCHY: u32 = 100;
 /// Copies that one generate loop makes.
 const MAX_COPIES: u32 = 1 << 16;
 
-/// The value of a parameter from outside, with its place.
-pub(super) type Override = (Option<Symbol>, Bits, bool, Span);
+/// The value of a parameter from outside, with the scope of its names and its place.
+#[derive(Clone, Copy)]
+pub(super) struct Override<'a> {
+    name: Option<Symbol>,
+    value: &'a Expr,
+    scope: ScopeId,
+    span: Span,
+}
+
+/// Takes what a parameter gets from outside, if it does.
+fn take_override<'a>(
+    overrides: &mut Vec<Override<'a>>,
+    name: Symbol,
+    local: bool,
+) -> Option<Override<'a>> {
+    let place = overrides.iter().position(|given| given.name.is_none_or(|n| n == name));
+    place.filter(|_| !local).map(|place| overrides.remove(place))
+}
 
 pub(super) fn find_top<'a>(
     trees: &'a [ModuleTree],
@@ -69,18 +88,18 @@ impl<'a> Elaborator<'a> {
     pub(super) fn declare_module(
         &mut self,
         tree: &'a ModuleTree,
-        overrides: Vec<Override>,
+        overrides: Vec<Override<'a>>,
         path: String,
         depth: u32,
     ) -> Result<ScopeId> {
         if depth > MAX_HIERARCHY {
             return error(tree.span, "modules are nested too deeply, or contain themselves");
         }
-        let scope = self.add_scope(None, path);
+        let scope = self.add_scope(Some(self.unit), path);
         self.scopes[scope].implicit_wires = tree.implicit_wires;
         let mut overrides = overrides;
         self.declare_items(&tree.items, scope, &mut overrides, depth);
-        if let Some((name, _, _, span)) = overrides.first() {
+        if let Some(Override { name, span, .. }) = overrides.first() {
             let name = name.map_or("so many".into(), |name| format!("`{}`", self.names.name(name)));
             let module = self.names.name(tree.name);
             self.problems.error(*span, format!("`{module}` does not have {name} parameters"));
@@ -98,11 +117,11 @@ impl<'a> Elaborator<'a> {
         Ok(scope)
     }
 
-    fn declare_items(
+    pub(super) fn declare_items(
         &mut self,
         items: &'a [Item],
         scope: ScopeId,
-        overrides: &mut Vec<Override>,
+        overrides: &mut Vec<Override<'a>>,
         depth: u32,
     ) {
         // Constants may call functions that come later.
@@ -129,7 +148,7 @@ impl<'a> Elaborator<'a> {
         &mut self,
         item: &'a Item,
         scope: ScopeId,
-        overrides: &mut Vec<Override>,
+        overrides: &mut Vec<Override<'a>>,
         depth: u32,
         blocks: &mut u32,
     ) -> Result<()> {
@@ -140,6 +159,22 @@ impl<'a> Elaborator<'a> {
             }
             ItemKind::Declaration(declaration) => {
                 return self.declare_variables(declaration, scope).map(|_| ());
+            }
+            ItemKind::TypeParameter { local, name, value } => {
+                let given = take_override(overrides, *name, *local);
+                return self.declare_type_parameter(*name, value, given, scope, span);
+            }
+            ItemKind::Typedef(data_type, name) => {
+                return self.declare_type(data_type, name, scope);
+            }
+            ItemKind::Import(package, name) => return self.import(*package, *name, scope, span),
+            ItemKind::Message(task, text) => {
+                match self.names.name(*task) {
+                    "$info" => {}
+                    "$warning" => self.problems.warn(span, text.clone()),
+                    task => self.problems.error(span, format!("{task}: {text}")),
+                }
+                return Ok(());
             }
             ItemKind::Genvar | ItemKind::Routine(_) => return Ok(()),
             ItemKind::Assign(target, value) => Work::Assign { scope, target, value },
@@ -158,46 +193,66 @@ impl<'a> Elaborator<'a> {
         Ok(())
     }
 
+    /// The type of a parameter without one of its own is that of its value.
     pub(super) fn declare_parameter(
         &mut self,
         parameter: &'a Parameter,
         scope: ScopeId,
-        overrides: &mut Vec<Override>,
+        overrides: &mut Vec<Override<'a>>,
     ) -> Result<()> {
-        let place =
-            overrides.iter().position(|(name, ..)| name.is_none_or(|n| n == parameter.name));
-        let given = place.filter(|_| !parameter.local).map(|place| overrides.remove(place));
-        let (bits, signed) = match given {
-            Some((_, bits, signed, _)) => (bits, signed),
-            None => self.constant(&parameter.value, scope)?,
+        let given = take_override(overrides, parameter.name, parameter.local);
+        let (value, from) =
+            given.map_or((&parameter.value, scope), |given| (given.value, given.scope));
+        let tree = parameter.data_type.as_ref();
+        let tree = tree.filter(|tree| !matches!(tree.kind, TypeKind::String));
+        let alone = tree
+            .is_none_or(|tree| matches!(tree.kind, TypeKind::Implicit) && tree.ranges.is_empty());
+        let (bits, data_type) = if alone && parameter.dimensions.is_empty() {
+            // Only a sign at most, so the width is that of the value.
+            let (bits, signed) = self.constant(value, from)?;
+            let signed = tree.map_or(signed, |tree| tree.signed.unwrap_or(false));
+            let width = bits.width();
+            (bits, Rc::new(Type::word(width, signed)))
+        } else {
+            let plain = DataType::default();
+            let element = self.resolve(tree.unwrap_or(&plain), scope, parameter.span)?;
+            let data_type = self.array(element, &parameter.dimensions, false, scope)?;
+            let result = self.with_z(|this| this.typed(value, from, &data_type))?;
+            let Some(bits) = self.out.graph.constant_of(result) else {
+                return error(value.span, "this must be constant");
+            };
+            (bits.clone(), data_type)
         };
-        let (bits, signed) = match &parameter.data_type {
-            None => (bits, signed),
-            Some(data_type) => {
-                let width = match (data_type.integer, &data_type.range) {
-                    (Some(width), _) => width,
-                    (None, Some(range)) => {
-                        let bounds = self.range(range, scope)?;
-                        self.width_of(bounds, range.0.span)?
-                    }
-                    (None, None) => bits.width(),
-                };
-                (bits.resize(width, signed), data_type.signed)
-            }
-        };
-        self.declare(scope, parameter.name, Entity::Constant { bits, signed }, parameter.span)
+        self.declare(scope, parameter.name, Entity::Constant { bits, data_type }, parameter.span)
     }
 
-    fn range(&mut self, range: &Range, scope: ScopeId) -> Result<(i64, i64)> {
-        Ok((self.integer(&range.0, scope)?, self.integer(&range.1, scope)?))
+    fn declare_type_parameter(
+        &mut self,
+        name: Symbol,
+        value: &'a DataType,
+        given: Option<Override<'a>>,
+        scope: ScopeId,
+        span: Span,
+    ) -> Result<()> {
+        let data_type = match given {
+            None => self.resolve(value, scope, span)?,
+            Some(given) => match self.named_type(given.value, given.scope)? {
+                Some(data_type) => data_type,
+                None => return error(given.span, "this parameter needs a type"),
+            },
+        };
+        self.declare(scope, name, Entity::Type(data_type), span)
     }
 
-    pub(super) fn width_of(&self, (left, right): (i64, i64), span: Span) -> Result<u32> {
-        let width = left.abs_diff(right).saturating_add(1);
-        if width > MAX_BITS {
-            return error(span, "this range is too large");
-        }
-        Ok(width as u32)
+    pub(super) fn declare_type(
+        &mut self,
+        data_type: &'a DataType,
+        name: &'a Declarator,
+        scope: ScopeId,
+    ) -> Result<()> {
+        let element = self.resolve(data_type, scope, name.span)?;
+        let data_type = self.array(element, &name.dimensions, false, scope)?;
+        self.declare(scope, name.name, Entity::Type(data_type), name.span)
     }
 
     /// Declares the names of a declaration. Returns the variables.
@@ -206,10 +261,11 @@ impl<'a> Elaborator<'a> {
         declaration: &'a Declaration,
         scope: ScopeId,
     ) -> Result<Vec<VariableId>> {
-        let bounds = self.bounds(&declaration.data_type, scope)?;
+        let span = declaration.names.first().map_or(Span::default(), |name| name.span);
+        let element = self.resolve(&declaration.data_type, scope, span)?;
         let mut out = Vec::new();
         for name in &declaration.names {
-            let id = self.declare_variable(declaration, name, bounds, scope)?;
+            let id = self.declare_variable(declaration, name, &element, scope)?;
             out.push(id);
             if let Some(value) = declaration.supply {
                 let width = self.variables[id].total;
@@ -218,6 +274,14 @@ impl<'a> Elaborator<'a> {
                 self.drive_all(id, value, name.span);
             }
             if let Some(value) = &name.value {
+                if declaration.direction == Some(PortDirection::Input) {
+                    self.defaults.insert(id, value);
+                    continue;
+                }
+                if self.variables[id].temporary {
+                    // It gets its value each time that the block runs.
+                    continue;
+                }
                 let work = if self.variables[id].variable {
                     Work::Initialized { scope, variable: id, value }
                 } else {
@@ -229,53 +293,29 @@ impl<'a> Elaborator<'a> {
         Ok(out)
     }
 
-    pub(super) fn bounds(&mut self, data_type: &DataType, scope: ScopeId) -> Result<(i64, i64)> {
-        match (data_type.integer, &data_type.range) {
-            (Some(width), _) => Ok((i64::from(width) - 1, 0)),
-            (None, Some(range)) => self.range(range, scope),
-            (None, None) => Ok((0, 0)),
-        }
-    }
-
     fn declare_variable(
         &mut self,
         declaration: &Declaration,
         name: &'a Declarator,
-        (left, right): (i64, i64),
+        element: &Rc<Type>,
         scope: ScopeId,
     ) -> Result<VariableId> {
         if declaration.direction == Some(PortDirection::Inout) {
             return error(name.span, "`inout` ports are not supported");
         }
-        let width = self.width_of((left, right), name.span)?;
-        let mut dimensions = Vec::new();
-        let mut total = u64::from(width);
-        for range in &name.dimensions {
-            let bounds = self.range(range, scope)?;
-            total = total.saturating_mul(u64::from(self.width_of(bounds, range.0.span)?));
-            dimensions.push(bounds);
-        }
-        if total > MAX_BITS {
-            return error(name.span, "this array is too large to become registers");
-        }
-        let variable = Variable {
-            name: format!("{}{}", self.scopes[scope].path, self.names.name(name.name)),
-            span: name.span,
-            width,
-            signed: declaration.data_type.signed,
-            left,
-            right,
-            dimensions,
-            total: total as u32,
-            variable: declaration.variable.unwrap_or(false),
-            temporary: self.scopes[scope].temporary,
-            direction: declaration.direction,
-            drives: Vec::new(),
-            initial: None,
-            any_on_collision: declaration.any_on_collision,
-            read: false,
-            latches: Vec::new(),
-        };
+        let data_type = self.array(element.clone(), &name.dimensions, false, scope)?;
+        let path = format!("{}{}", self.scopes[scope].path, self.names.name(name.name));
+        let mut variable = Variable::new(path, name.span, data_type);
+        variable.variable = declaration.variable.unwrap_or(false);
+        // The types of SystemVerilog leave open what assigns a variable.
+        let old = matches!(
+            declaration.data_type.kind,
+            TypeKind::Implicit | TypeKind::Integer { two_state: false, .. }
+        );
+        variable.net = !variable.variable || !old;
+        variable.temporary = self.scopes[scope].temporary || declaration.automatic;
+        variable.direction = declaration.direction;
+        variable.any_on_collision = declaration.any_on_collision;
         if let Some(&Entity::Variable(id)) = self.scopes[scope].names.get(&name.name) {
             return self.complete_port(id, variable, declaration);
         }
@@ -299,14 +339,18 @@ impl<'a> Elaborator<'a> {
         if first.total != second.total && first.total != 1 && second.total != 1 {
             return error(second.span, format!("`{}` is declared with two widths", second.name));
         }
+        let signed = first.data_type.signed || second.data_type.signed;
         if first.total < second.total {
-            (first.left, first.right) = (second.left, second.right);
+            first.data_type = second.data_type;
             (first.width, first.total) = (second.width, second.total);
             first.dimensions = second.dimensions;
         }
+        if signed != first.data_type.signed {
+            first.data_type = Rc::new(Type { signed, ..(*first.data_type).clone() });
+        }
         first.direction = first.direction.or(declaration.direction);
-        first.signed |= second.signed;
         first.variable |= second.variable;
+        first.net &= second.net;
         Ok(id)
     }
 
@@ -324,8 +368,7 @@ impl<'a> Elaborator<'a> {
         let mut overrides = Vec::new();
         for (name, value, span) in &instance.parameters {
             if let Some(value) = value {
-                let (bits, signed) = self.constant(value, scope)?;
-                overrides.push((*name, bits, signed, *span));
+                overrides.push(Override { name: *name, value, scope, span: *span });
             }
         }
         let path = format!("{}{}.", self.scopes[scope].path, self.names.name(instance.name));
@@ -338,6 +381,48 @@ impl<'a> Elaborator<'a> {
             let result = self.connect(tree, inner, place, connection, scope);
             self.report(result);
         }
+        let given = |place: usize, name: Symbol| {
+            instance.ports.get(place).is_some_and(|(name, ..)| name.is_none())
+                || instance.ports.iter().any(|(other, ..)| *other == Some(name))
+        };
+        for (place, (name, _)) in tree.ports.iter().enumerate() {
+            if !given(place, *name) {
+                let result = self.connect_rest(instance, tree, place, inner, scope, span);
+                self.report(result);
+            }
+        }
+        Ok(())
+    }
+
+    /// Connects a port that an instance does not mention.
+    fn connect_rest(
+        &mut self,
+        instance: &Instance,
+        tree: &'a ModuleTree,
+        place: usize,
+        inner: ScopeId,
+        scope: ScopeId,
+        span: Span,
+    ) -> Result<()> {
+        let name = tree.ports[place].0;
+        let Some(&Entity::Variable(port)) = self.scopes[inner].names.get(&name) else {
+            return Ok(());
+        };
+        let same = instance.wildcard && self.lookup(name, scope).is_some();
+        let (scope, value) = match self.defaults.get(&port) {
+            _ if same => (scope, &tree.port_names[place]),
+            Some(&value) => (inner, value),
+            None if instance.wildcard => {
+                let name = self.names.name(name);
+                return error(span, format!("`.*` finds no signal for the port `{name}`"));
+            }
+            None => return Ok(()),
+        };
+        let work = match self.variables[port].direction {
+            Some(PortDirection::Input) => Work::Input { scope, port, value },
+            _ => Work::Output { scope, port, target: value },
+        };
+        self.work.push((work, span));
         Ok(())
     }
 
@@ -371,11 +456,13 @@ impl<'a> Elaborator<'a> {
             ItemKind::GenerateFor { variable, init, condition, step, body } => {
                 let name = self.block_name(body, number);
                 let mut value = self.constant(init, scope)?.0;
+                let genvar = Rc::new(Type::word(32, true));
                 for _ in 0..MAX_COPIES {
                     // The variable lives in a scope of its own, so that the condition can see it.
                     let trial = self.add_scope(Some(scope), String::new());
                     let bits = value.resize(32, true);
-                    let entity = Entity::Constant { bits: bits.clone(), signed: true };
+                    let data_type = genvar.clone();
+                    let entity = Entity::Constant { bits: bits.clone(), data_type };
                     self.declare(trial, *variable, entity.clone(), item.span)?;
                     if self.constant(condition, trial)?.0.is_zero() {
                         return Ok(());
@@ -476,24 +563,9 @@ impl<'a> Elaborator<'a> {
             ExprKind::Name(name)
                 if self.scopes[scope].implicit_wires && self.lookup(*name, scope).is_none() =>
             {
-                self.variables.push(Variable {
-                    name: format!("{}{}", self.scopes[scope].path, self.names.name(*name)),
-                    span: expr.span,
-                    width: 1,
-                    signed: false,
-                    left: 0,
-                    right: 0,
-                    dimensions: Vec::new(),
-                    total: 1,
-                    variable: false,
-                    temporary: false,
-                    direction: None,
-                    drives: Vec::new(),
-                    initial: None,
-                    any_on_collision: false,
-                    read: false,
-                    latches: Vec::new(),
-                });
+                let path = format!("{}{}", self.scopes[scope].path, self.names.name(*name));
+                let wire = Rc::new(Type::word(1, false));
+                self.variables.push(Variable::new(path, expr.span, wire));
                 let id = self.variables.len() - 1;
                 self.scopes[scope].names.insert(*name, Entity::Variable(id));
             }
