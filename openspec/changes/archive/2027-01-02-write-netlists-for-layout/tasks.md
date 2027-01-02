@@ -1,0 +1,4 @@
+- [x] 1.1 Outputs that are the wire itself
+- [x] 1.2 `--for-layout` with buffers and cells for constants
+- [x] 1.3 Proofs of such netlists, and a sabotage that knows these cells
+- [x] 1.4 Layout of PicoRV32, tests and documentation

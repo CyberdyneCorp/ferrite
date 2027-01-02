@@ -30,6 +30,10 @@ pub enum MapError {
     NoInverter,
     /// The library cannot build an AND of two signals.
     NoAnd,
+    /// The library has no buffer.
+    NoBuffer,
+    /// The library has no cell that gives a constant.
+    NoTie,
     /// The library has no flip-flop for a register.
     NoFlipFlop {
         /// Name of the register.
@@ -44,6 +48,10 @@ impl fmt::Display for MapError {
         match self {
             Self::NoInverter => write!(f, "the library has no inverter that can be used"),
             Self::NoAnd => write!(f, "the library has no gate that can build an AND"),
+            Self::NoBuffer => {
+                write!(f, "the library has no buffer, which outputs for a layout need")
+            }
+            Self::NoTie => write!(f, "the library has no cell for constants, which a layout needs"),
             Self::NoFlipFlop { register, kind } => {
                 write!(f, "the library has no flip-flop {kind}, which `{register}` needs")
             }

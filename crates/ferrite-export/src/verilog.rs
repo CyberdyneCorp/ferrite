@@ -4,7 +4,7 @@ use std::fmt::{self, Write as _};
 
 use ferrite_ir::Direction;
 use ferrite_map::{CellKind, Net, Netlist, NetlistPort};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The design has cells that only the JSON format can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,21 +38,16 @@ fn identifier(name: &str) -> String {
     if simple { name.to_owned() } else { format!("\\{name} ") }
 }
 
-fn index(port: &NetlistPort, bit: usize) -> i64 {
-    let bit = bit as i64;
-    if port.ascending { port.offset + port.bits.len() as i64 - 1 - bit } else { port.offset + bit }
-}
-
 fn range(port: &NetlistPort) -> String {
-    if port.bits.len() == 1 && port.offset == 0 {
+    if port.is_scalar() {
         return String::new();
     }
-    format!("[{}:{}] ", index(port, port.bits.len() - 1), index(port, 0))
+    format!("[{}:{}] ", port.index(port.bits.len() - 1), port.index(0))
 }
 
 fn port_bit(port: &NetlistPort, bit: usize) -> String {
     let name = identifier(&port.name);
-    if range(port).is_empty() { name } else { format!("{name}[{}]", index(port, bit)) }
+    if port.is_scalar() { name } else { format!("{name}[{}]", port.index(bit)) }
 }
 
 /// Writes a design of library cells as structural Verilog-2005.
@@ -86,7 +81,10 @@ pub fn write_verilog(netlist: &Netlist) -> Result<String, VerilogError> {
     }
     for port in netlist.ports.iter().filter(|port| port.direction == Direction::Output) {
         for (bit, &net) in port.bits.iter().enumerate() {
-            let _ = writeln!(out, "  assign {} = {};", port_bit(port, bit), name(net));
+            let (bit, net) = (port_bit(port, bit), name(net));
+            if bit != net {
+                let _ = writeln!(out, "  assign {bit} = {net};");
+            }
         }
     }
     out.push_str("endmodule\n");
@@ -105,6 +103,21 @@ fn wire_names(netlist: &Netlist, out: &mut String) -> (Vec<String>, String) {
     for port in netlist.ports.iter().filter(|port| port.direction == Direction::Input) {
         for (bit, net) in port.bits.iter().enumerate() {
             if let Net::Wire(number) = net {
+                wires[*number as usize] = port_bit(port, bit);
+            }
+        }
+    }
+    // An output is the wire itself, unless that has another name from the source.
+    let mut named: FxHashMap<Net, &str> = FxHashMap::default();
+    for (name, net) in &netlist.names {
+        named.entry(*net).or_insert(name);
+    }
+    for port in netlist.ports.iter().filter(|port| port.direction == Direction::Output) {
+        for (bit, net) in port.bits.iter().enumerate() {
+            if let Net::Wire(number) = net
+                && wires[*number as usize].is_empty()
+                && named.get(net).is_none_or(|name| *name == port.bit_name(bit))
+            {
                 wires[*number as usize] = port_bit(port, bit);
             }
         }
