@@ -78,7 +78,8 @@ Everything else is an error with its place in the source. Most likely to matter:
 - signals that need a latch, as they are usually mistakes
 - logic loops without a register
 
-Arrays become registers, as there is no block RAM yet. Large memories are therefore expensive.
+Arrays become registers, as there is no block RAM yet. Large memories are therefore expensive, and only one
+`always` block may write an array.
 
 ## Differences from Yosys
 

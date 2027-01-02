@@ -172,10 +172,11 @@ fn large_cones_do_not_weaken_other_proofs() {
     }
 }
 
-/// Regression: every few counterexamples simulated the whole graph, without a bound. Here each of
-/// many nodes is 1 for one pattern only, and a candidate for the constant 0.
+/// Regression: every few counterexamples simulated the whole graph, without a bound. Once there was
+/// one, each node still took a proof that could not succeed. Here each of many nodes is 1 for one
+/// pattern only, and a candidate for the constant 0.
 #[test]
-fn rare_signals_do_not_simulate_without_bound() {
+fn rare_signals_do_not_take_unbounded_work() {
     let mut aig = Aig::default();
     let bits: Vec<Lit> = (0..12).map(|_| aig.add_input()).collect();
     let outputs: Vec<Lit> = (0..4096u32)
@@ -189,8 +190,8 @@ fn rare_signals_do_not_simulate_without_bound() {
     let signatures = vec![Signature::default(); aig.len()];
     let network = Network { name: "t".into(), aig, ports: Vec::new(), flops: Vec::new() };
     let result = sweep(&network, &signatures, Limits { splits: 2, ..Limits::default() });
-    assert!(result.different >= outputs.len() / 2, "{}", result.different);
+    assert!(result.different < outputs.len() / 8, "{}", result.different);
     assert_eq!(result.merged, 0);
     let tried = sweep(&network, &signatures, Limits { splits: 1000, ..Limits::default() });
-    assert!(tried.different < result.different, "splits make no difference");
+    assert!(tried.different > result.different, "splits make no difference");
 }

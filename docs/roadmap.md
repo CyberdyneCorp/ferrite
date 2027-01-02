@@ -16,8 +16,8 @@ far; later ones are direction, not commitment.
 | **M7** Better circuits | Design space exploration, delay-aware restructuring, GPU-evaluated candidates | Beats Yosys/ABC on area or delay at equal runtime |
 | **M8** Huge designs | Partitioned, hierarchical and incremental synthesis | Multi-million-gate designs within stated memory bounds |
 
-M2 meets its goal with PicoRV32 and a bank of multipliers, for LUTs with 4 to 6 inputs and sky130 cells.
-The larger benchmark below has to confirm the results.
+M2 meets its goal with PicoRV32, a bank of multipliers and the biRISC-V core, except for one result: in sky130
+cells, the biRISC-V core is almost twice as deep as with Yosys and ABC. That has to be solved first.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
@@ -26,10 +26,10 @@ free of it, so that they still build for browsers.
 
 ## Benchmarks
 
-Everyday checks use PicoRV32, a small RISC-V core that synthesizes in well under a second. A larger core
-follows when M2 is closer to its goal: [biRISC-V](https://github.com/ultraembedded/biriscv) issues two
-instructions at once, has caches and an MMU, and about 13 000 lines. Because of its size it will be a
-recipe of its own, to run before a milestone is closed, and not part of `just ci` or of CI.
+Everyday checks use PicoRV32, a small RISC-V core that synthesizes in well under a second. The core of
+[biRISC-V](https://github.com/ultraembedded/biriscv) is five times as large and issues two instructions at once.
+Its proofs take more than ten minutes, so `just biriscv` runs before a milestone is closed, and is not part
+of `just ci` or of CI. Its caches have to wait for block RAM in M3.
 
 ## Where WebGPU helps
 

@@ -1,0 +1,4 @@
+- [x] 1.1 Numbers with separate digits
+- [x] 1.2 Bound for fruitless proofs
+- [x] 1.3 Recipe, pinned sources and check for the core
+- [x] 1.4 Documentation
