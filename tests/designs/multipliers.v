@@ -1,5 +1,5 @@
 // top: multipliers
-// targets: ice40up
+// targets: ice40up ecp5
 // Products for the multipliers of an FPGA, small enough to be proven.
 module multipliers (
     input [7:0] a, input [7:0] b, input [33:0] wide, input [3:0] few,

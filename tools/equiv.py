@@ -49,7 +49,7 @@ FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
 INVERSE = "$inverse"
 # FPGAs whose cells Yosys can describe.
 FPGAS = {name: "read_verilog -defer +/ice40/cells_sim.v" for name in ("ice40", "ice40up")}
-FPGAS["ecp5"] = "read_verilog -defer +/ecp5/cells_sim.v"
+FPGAS["ecp5"] = f"read_verilog -defer +/ecp5/cells_sim.v {ROOT}/tools/ecp5_multiplier.v"
 
 # An element of an array, and one of its bits.
 ELEMENT = re.compile(r"(.*?)\[(-?\d+)\](?:\[(\d+)\])?")

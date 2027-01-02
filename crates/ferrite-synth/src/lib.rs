@@ -31,8 +31,8 @@ pub use ferrite_verilog::{Compiled, Options, compile};
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{
-    MapError, adapt_flops, adapt_to_ecp5, adapt_to_ice40, map_cells, map_ecp5, map_ice40, map_luts,
-    use_block_ram, use_lut_memory, use_multipliers,
+    MapError, Multiplier, adapt_flops, adapt_to_ecp5, adapt_to_ice40, map_cells, map_ecp5,
+    map_ice40, map_luts, use_block_ram, use_lut_memory, use_multipliers,
 };
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
@@ -63,9 +63,6 @@ impl Target<'_> {
         matches!(self, Self::Ice40 | Self::Ice40Up)
     }
 }
-
-/// Multipliers of the iCE40 UP5K.
-const MULTIPLIERS: usize = 8;
 
 /// Batches of patterns that find candidates for merging, if nothing else is asked for.
 pub const DEFAULT_BATCHES: u32 = 8;
@@ -207,9 +204,10 @@ pub fn synthesize(
     }
     if matches!(target, Target::Ecp5) {
         use_lut_memory(&mut module);
+        use_multipliers(&mut module, Multiplier::Ecp5);
     }
     if matches!(target, Target::Ice40Up) {
-        use_multipliers(&mut module, MULTIPLIERS);
+        use_multipliers(&mut module, Multiplier::Ice40Up);
     }
     let mut network = lower(&module, style_for(target)).map_err(SynthError::Lower)?;
     drop(module);
