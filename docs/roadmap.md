@@ -16,9 +16,9 @@ far; later ones are direction, not commitment.
 | **M7** Better circuits | Design space exploration, delay-aware restructuring, GPU-evaluated candidates | Beats Yosys/ABC on area or delay at equal runtime |
 | **M8** Huge designs | Partitioned, hierarchical and incremental synthesis | Multi-million-gate designs within stated memory bounds |
 
-M2 meets its goal for size with PicoRV32 and a bank of multipliers. For LUTs with 5 and 6 inputs, PicoRV32
-is still one level deeper than with Yosys and ABC. Once that is solved, the larger benchmark below has to
-confirm the results.
+M2 meets its goal with PicoRV32 and a bank of multipliers, for LUTs with 4 to 6 inputs and sky130 cells.
+Sums of more than two terms still take more LUTs and levels than with Yosys. Once that is solved, the
+larger benchmark below has to confirm the results.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
