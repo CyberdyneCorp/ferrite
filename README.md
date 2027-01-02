@@ -7,7 +7,7 @@ It is part of the CyberdyneCorp EDA tools, beside [Ohmic](https://github.com/Cyb
 
 **Status: early, but it works.** Ferrite reads Verilog-2005 and maps it to LUTs or to the cells of a
 Liberty file. PicoRV32 is proved equivalent to its source for LUT4, LUT6 and sky130. Ferrite is much
-faster than Yosys and ABC there. It needs fewer LUTs, but still 6 % more area in sky130 cells: see the
+faster than Yosys and ABC there. It needs fewer LUTs, but still 5 % more area for PicoRV32 in sky130 cells: see the
 [measurements](docs/performance.md).
 
 ```sh

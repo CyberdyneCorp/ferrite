@@ -260,6 +260,13 @@ impl Aig {
 
     /// `when_true` if `select`, else `when_false`.
     pub fn mux(&mut self, select: Lit, when_true: Lit, when_false: Lit) -> Lit {
+        // Before unknown values, as choosing the other one would keep logic that is not needed.
+        if select == Lit::TRUE {
+            return when_true;
+        }
+        if select == Lit::FALSE {
+            return when_false;
+        }
         if when_true == when_false || when_false == Lit::UNKNOWN {
             return when_true;
         }

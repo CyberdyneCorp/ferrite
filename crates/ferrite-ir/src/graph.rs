@@ -515,14 +515,15 @@ impl Graph {
 
     /// A choice by one bit.
     pub fn mux(&mut self, select: Value, when_true: Value, when_false: Value) -> Value {
+        // Before unknown values, as choosing the other one would keep logic that is not needed.
+        if let Some(bit) = self.constant_of(select).map(|bits| bits.get(0)) {
+            return if bit == Some(true) { when_true } else { when_false };
+        }
         if when_true == when_false || self.is_unknown(when_false) {
             return when_true;
         }
         if self.is_unknown(when_true) {
             return when_false;
-        }
-        if let Some(bit) = self.constant_of(select).map(|bits| bits.get(0)) {
-            return if bit == Some(true) { when_true } else { when_false };
         }
         if let Op::Not(inner) = self.node(select).op {
             return self.mux(inner, when_false, when_true);
