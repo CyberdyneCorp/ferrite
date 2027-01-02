@@ -14,7 +14,7 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | LUTs | 2850 | 3038 | 6.2 % better |
 | | Depth | 8 | 8 | equal |
 | PicoRV32, LUT6 | Time | 0.059 s | 1.35 s | 23 times as fast |
-| | LUTs | 2077 | 2192 | 5.2 % better |
+| | LUTs | 2080 | 2192 | 5.1 % better |
 | | Depth | 7 | 7 | equal |
 | PicoRV32, sky130 | Time | 0.107 s | 2.12 s | 20 times as fast |
 | | Memory | 20 MB | 62 MB | |
@@ -45,7 +45,7 @@ Now 12 of the 16 are, which took PicoRV32 from 9 to 8 levels of LUT5, from 8 to 
 20 cells, and the multipliers from 12 to 11 levels of LUT6. Mapping takes up to 40 % longer. Keeping 200 for
 each node would gain no more depth for PicoRV32 in LUTs, and about 1 % of area in cells.
 
-## Sums
+## Sums and comparisons
 
 Sums of several terms, and choices between sums, share one adder. That took another 3 to 4 % of the LUTs
 of PicoRV32 and 877 µm², and two levels of cells. LUTs and levels for 32 bits, with Yosys for comparison:
@@ -55,9 +55,11 @@ of PicoRV32 and 877 µm², and two levels of cells. LUTs and levels for 32 bits,
 | `a + b + carry` | 111, 7 | 109, 7 | 82, 5 | 82, 5 |
 | `a + b + c` | 144, 7 | 189, 8 | 103, 5 | 142, 6 |
 | `s ? a - b : a + b` | 135, 8 | 160, 10 | 84, 5 | 127, 7 |
-| `a < b` | 49, 5 | 50, 5 | **38**, 4 | 28, 4 |
+| `a < b` | 49, 5 | 50, 5 | 27, 4 | 28, 4 |
+| `a + b` | **109**, 7 | 105, 7 | 78, 5 | 82, 5 |
 
-Comparators are the one basic operation that Yosys builds clearly smaller, for LUTs with 6 inputs.
+In sky130 cells, a comparison of 32 bits went from 687 to 532 µm². PicoRV32 gains nothing from that, as it
+also tests the same words for equality.
 
 ## Merging equal logic
 

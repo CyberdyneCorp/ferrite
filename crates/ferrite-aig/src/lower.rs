@@ -4,11 +4,12 @@
 //! driver may come later. The second step starts at the outputs, puts the drivers in place of these
 //! inputs, and so drops what nothing reads. Loops through logic show up there bit by bit.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use ferrite_ir::{Direction, Graph, Module, Op, Value};
 
-use crate::arithmetic::{Columns, divide, less};
+use crate::arithmetic::{Columns, Comparison, divide, less};
 use crate::sums::{Choice, Sums, Term};
 use crate::words::{Reads, Shift, insert, select, shift};
 use crate::{Aig, Flop, Lit, Network, NetworkPort};
@@ -41,14 +42,23 @@ impl std::error::Error for LowerError {}
 /// Largest number of bits in all words of a design.
 const MAX_BITS: usize = 1 << 30;
 
+/// Forms of the logic that suit what it is mapped to.
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    /// How to read from many words.
+    pub reads: Reads,
+    /// How many neighbouring bits, and then groups, each step of a comparison joins. At least 2.
+    pub compare_group: usize,
+}
+
 /// Builds the logic of a module.
 ///
 /// # Errors
 ///
 /// When the module has a combinational loop, or is too large.
-pub fn lower(module: &Module, reads: Reads) -> Result<Network, LowerError> {
+pub fn lower(module: &Module, style: Style) -> Result<Network, LowerError> {
     let uses = count_uses(module);
-    let mut draft = Draft::new(module, &uses, reads)?;
+    let mut draft = Draft::new(module, &uses, style)?;
     for index in 0..module.graph.nodes().len() {
         let value = Value(index as u32);
         if uses[index] > 0 && !draft.sums.is_inner(value) {
@@ -74,10 +84,12 @@ enum Source {
 
 struct Draft<'a> {
     module: &'a Module,
-    reads: Reads,
+    style: Style,
     aig: Aig,
     uses: &'a [u32],
     sums: Sums<'a>,
+    /// Operands whose differences are in the logic.
+    compared: HashSet<[Value; 2]>,
     /// Where the bits of each value start in `bits`.
     starts: Vec<u32>,
     bits: Vec<Lit>,
@@ -88,7 +100,7 @@ struct Draft<'a> {
 }
 
 impl<'a> Draft<'a> {
-    fn new(module: &'a Module, uses: &'a [u32], reads: Reads) -> Result<Self, LowerError> {
+    fn new(module: &'a Module, uses: &'a [u32], style: Style) -> Result<Self, LowerError> {
         let nodes = module.graph.nodes().iter().zip(uses);
         let bits = nodes.filter(|(_, uses)| **uses > 0).map(|(node, _)| node.width as usize);
         if bits.sum::<usize>() > MAX_BITS {
@@ -96,10 +108,11 @@ impl<'a> Draft<'a> {
         }
         Ok(Self {
             module,
-            reads,
+            style,
             aig: Aig::default(),
             uses,
             sums: Sums::new(&module.graph, uses),
+            compared: find_compared(&module.graph, uses),
             starts: vec![NOT_BUILT; uses.len()],
             bits: Vec::new(),
             sources: Vec::new(),
@@ -180,7 +193,12 @@ impl<'a> Draft<'a> {
         match op {
             Op::Divide(a, b) => self.binary(a, b, divide).0,
             Op::Remainder(a, b) => self.binary(a, b, divide).1,
-            Op::Less(a, b) => vec![self.binary(a, b, less)],
+            Op::Less(a, b) => {
+                let group = self.style.compare_group;
+                let differences = self.compared.contains(&operands(self.graph(), a, b));
+                let how = Comparison { group, differences };
+                vec![self.binary(a, b, |aig, a, b| less(aig, a, b, how))]
+            }
             Op::Equal(a, b) => {
                 let differ = self.bitwise(a, b, Aig::xor);
                 vec![!self.aig.reduce(&differ, Lit::FALSE, Aig::or)]
@@ -190,7 +208,7 @@ impl<'a> Draft<'a> {
             Op::ShiftRightSigned(a, by) => self.shift(a, by, Shift::Right, true),
             Op::Select { of, index, stride } => {
                 let (word, index) = (self.word(of), self.word(index));
-                select(&mut self.aig, &word, &index, stride as usize, width, self.reads)
+                select(&mut self.aig, &word, &index, stride as usize, width, self.style.reads)
             }
             Op::Insert { of, index, data, stride, lo } => {
                 let (word, index, data) = (self.word(of), self.word(index), self.word(data));
@@ -302,6 +320,31 @@ impl<'a> Draft<'a> {
             self.wires.push(bits);
         }
     }
+}
+
+/// The operands of all operations that find where two words differ.
+fn find_compared(graph: &Graph, uses: &[u32]) -> HashSet<[Value; 2]> {
+    let nodes = graph.nodes().iter().zip(uses).filter(|(_, uses)| **uses > 0);
+    nodes
+        .filter_map(|(node, _)| match node.op {
+            Op::Equal(a, b) | Op::Xor(a, b) => Some(operands(graph, a, b)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Two words in a fixed order. A word of which only the highest bits changed counts as the original,
+/// as in the comparison of signed numbers.
+fn operands(graph: &Graph, a: Value, b: Value) -> [Value; 2] {
+    let original = |value: Value| match graph.node(value).op {
+        Op::Concat(list) => match graph.node(graph.list(list)[0]).op {
+            Op::Slice { of, lo: 0 } => of,
+            _ => value,
+        },
+        _ => value,
+    };
+    let (a, b) = (original(a), original(b));
+    [a.min(b), a.max(b)]
 }
 
 /// How often each value is used by operations that an output port depends on.

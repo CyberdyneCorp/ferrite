@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, reason = "a failure is the result of the test")]
 
-use ferrite_aig::{Aig, Lit, LowerError, Network, Reads, balance, lower};
+use ferrite_aig::{Aig, Lit, LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::{Direction, Driver, Graph, Module, Op, Port, Value, Wire, WireId};
 use proptest::prelude::*;
 
@@ -42,18 +42,26 @@ fn check(
 ) {
     let module = module(widths, build);
     let decoded = (1..6).map(|index_bits| Reads::Decoded { index_bits });
-    for reads in decoded.chain([Reads::Tree]) {
-        let network = lower(&module, reads).unwrap();
-        assert_eq!(run(&network, inputs), want, "lowered with {reads:?}");
+    for (at, reads) in decoded.chain([Reads::Tree]).enumerate() {
+        let style = Style { reads, compare_group: 2 + at };
+        let network = lower(&module, style).unwrap();
+        assert_eq!(run(&network, inputs), want, "lowered with {style:?}");
         let balanced = balance(&network);
-        assert_eq!(run(&balanced, inputs), want, "balanced with {reads:?}");
+        assert_eq!(run(&balanced, inputs), want, "balanced with {style:?}");
         assert!(balanced.depth() <= network.depth());
         // Other operations do not depend on this.
-        if !module.graph.nodes().iter().any(|node| matches!(node.op, Op::Select { .. })) {
+        if !module
+            .graph
+            .nodes()
+            .iter()
+            .any(|node| matches!(node.op, Op::Select { .. } | Op::Less(..)))
+        {
             break;
         }
     }
 }
+
+const STYLE: Style = Style { reads: Reads::Tree, compare_group: 2 };
 
 fn mask(width: u32) -> u64 {
     (1 << width) - 1
@@ -124,6 +132,19 @@ proptest! {
         check(&[8], &[a], u64::from(a != 0), |g, i| g.reduce_or(i[0]));
         check(&[8], &[a], u64::from(a == 0xff), |g, i| g.reduce_and(i[0]));
         check(&[8], &[a], u64::from(a.count_ones() % 2 == 1), |g, i| g.reduce_xor(i[0]));
+    }
+
+    /// Comparisons share the differences of their operands with other logic.
+    #[test]
+    fn comparisons_of_the_same_words(width in 2u32..24, a: u64, b: u64, near: bool) {
+        let a = a & mask(width);
+        let b = if near { a ^ 1 << (b % u64::from(width)) } else { b & mask(width) };
+        let less = signed(a, width) < signed(b, width);
+        let want = u64::from(a < b) | u64::from(less) << 1 | u64::from(a == b) << 2;
+        check(&[width, width], &[a, b], want, |g, i| {
+            let parts = [g.less(i[0], i[1]), g.less_signed(i[0], i[1]), g.equal(i[0], i[1])];
+            g.concat(&parts)
+        });
     }
 
     #[test]
@@ -240,13 +261,13 @@ fn a_word_may_depend_on_its_lower_bits() {
         let shifted = graph.concat(&[inputs[0], low]);
         graph.not(shifted)
     });
-    assert_eq!(run(&lower(&module, Reads::Tree).unwrap(), &[0]), 0x55);
+    assert_eq!(run(&lower(&module, STYLE).unwrap(), &[0]), 0x55);
 }
 
 #[test]
 fn reports_loops() {
     let module = through_wire(1, |graph, inputs, wire| graph.and(inputs[0], wire));
-    let error = lower(&module, Reads::Tree).unwrap_err();
+    let error = lower(&module, STYLE).unwrap_err();
     assert_eq!(error, LowerError::Loop { names: vec!["`w`".into()] });
 }
 
@@ -254,5 +275,5 @@ fn reports_loops() {
 fn undriven_outputs_are_zero() {
     let mut module = module(&[1], |graph, _| graph.wire(WireId(0), 1));
     module.wires.push(Wire { name: "w".into(), width: 1, drivers: Vec::new() });
-    assert_eq!(lower(&module, Reads::Tree).unwrap().ports[1].bits, [Lit::FALSE]);
+    assert_eq!(lower(&module, STYLE).unwrap().ports[1].bits, [Lit::FALSE]);
 }

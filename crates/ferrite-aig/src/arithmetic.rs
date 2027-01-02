@@ -50,14 +50,30 @@ pub(crate) fn sub(aig: &mut Aig, a: &[Lit], b: &[Lit]) -> Vec<Lit> {
     add(aig, a, &inverted, Lit::TRUE)
 }
 
+/// How to build a comparison.
+#[derive(Clone, Copy)]
+pub(crate) struct Comparison {
+    /// How many neighbours each step joins, at least 2.
+    pub(crate) group: usize,
+    /// Whether the logic also finds where the operands differ, for another purpose.
+    pub(crate) differences: bool,
+}
+
 /// Unsigned `a < b`.
-pub(crate) fn less(aig: &mut Aig, a: &[Lit], b: &[Lit]) -> Lit {
-    let mut row: Vec<Carry> =
-        a.iter().zip(b).map(|(&a, &b)| (aig.and(!a, b), !aig.xor(a, b))).collect();
+pub(crate) fn less(aig: &mut Aig, a: &[Lit], b: &[Lit], how: Comparison) -> Lit {
+    let bits = a.iter().zip(b);
+    let mut row: Vec<Carry> = bits
+        .map(|(&a, &b)| {
+            // Lower bits decide where the operands are equal. It does no harm to let them where `a`
+            // is less as well, and that is smaller unless the differences exist anyway.
+            let passes = if how.differences { !aig.xor(a, b) } else { !aig.and(a, !b) };
+            (aig.and(!a, b), passes)
+        })
+        .collect();
     while row.len() > 1 {
-        row = row
-            .chunks(2)
-            .map(|pair| if let [low, high] = *pair { join(aig, low, high) } else { pair[0] })
+        let groups = row.chunks(how.group.max(2));
+        row = groups
+            .filter_map(|group| group.iter().copied().reduce(|low, high| join(aig, low, high)))
             .collect();
     }
     row.first().map_or(Lit::FALSE, |bit| bit.0)
@@ -204,10 +220,12 @@ pub(crate) fn divide(aig: &mut Aig, a: &[Lit], b: &[Lit]) -> (Vec<Lit>, Vec<Lit>
     divisor.push(Lit::FALSE);
     let mut rest = vec![Lit::FALSE; width + 1];
     let mut quotient = vec![Lit::FALSE; width];
+    // The subtraction has the differences.
+    let how = Comparison { group: 2, differences: true };
     for index in (0..width).rev() {
         rest.pop();
         rest.insert(0, a[index]);
-        let fits = !less(aig, &rest, &divisor);
+        let fits = !less(aig, &rest, &divisor, how);
         let reduced = sub(aig, &rest, &divisor);
         for (old, new) in rest.iter_mut().zip(reduced) {
             *old = aig.mux(fits, new, *old);
