@@ -1,0 +1,22 @@
+[package]
+name = "ferrite-gpu"
+description = "Simulation through WebGPU for the Ferrite synthesis tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+ferrite-sim.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+ferrite-aig.workspace = true
+ferrite-sim = { workspace = true, features = ["threads"] }
+proptest.workspace = true

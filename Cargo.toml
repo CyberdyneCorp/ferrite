@@ -18,10 +18,16 @@ ferrite-liberty = { version = "0.1.0", path = "crates/ferrite-liberty" }
 ferrite-map = { version = "0.1.0", path = "crates/ferrite-map" }
 ferrite-export = { version = "0.1.0", path = "crates/ferrite-export" }
 ferrite-synth = { version = "0.1.0", path = "crates/ferrite-synth" }
+ferrite-gpu = { version = "0.1.0", path = "crates/ferrite-gpu" }
+ferrite-sim = { version = "0.1.0", path = "crates/ferrite-sim" }
+ferrite-sat = { version = "0.1.0", path = "crates/ferrite-sat" }
+bytemuck = "1"
 clap = { version = "4.5", features = ["derive"] }
+pollster = "1"
 proptest = "1"
 rustc-hash = "2"
 serde_json = "1"
+wgpu = "31"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

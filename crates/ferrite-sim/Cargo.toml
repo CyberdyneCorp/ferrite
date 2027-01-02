@@ -1,0 +1,21 @@
+[package]
+name = "ferrite-sim"
+description = "Bit-parallel simulation of and-inverter graphs for the Ferrite synthesis tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Simulates with several threads. Browsers have none.
+threads = []
+
+[dependencies]
+ferrite-aig.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

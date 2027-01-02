@@ -17,7 +17,8 @@ target/release/ferrite synth cpu.v --top cpu --lut 4 -o cpu.json
 
 - [User guide](docs/user-guide.md): options, supported Verilog, differences from Yosys
 - [Roadmap](docs/roadmap.md): WebGPU, better quality, FPGA families, SystemVerilog, VHDL
-- [`add-synthesis-slice`](openspec/changes/add-synthesis-slice/proposal.md): the current change
+- Specifications: [`add-synthesis-slice`](openspec/changes/add-synthesis-slice/proposal.md) and
+  [`add-webgpu-simulation`](openspec/changes/add-webgpu-simulation/proposal.md)
 
 To work on Ferrite, run `just ci`. It needs Yosys, ABC, Icarus Verilog and OpenSpec.
 

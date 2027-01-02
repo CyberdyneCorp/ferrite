@@ -20,9 +20,21 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | `-o FILE` | Netlist. The ending `.json` or `.v` decides the format; LUTs need `.json` |
 | `--stats FILE` | Cell counts, area, depth and the time of each step, as JSON |
 | `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
+| `--no-sweep` | Does not look for equal logic. Faster, but the result is usually larger |
+| `--threads N` | Threads for simulation. Default: all, or fewer if they would need more than 1 GiB |
+| `--gpu off`, `auto` or `on` | Whether a GPU simulates. Default: `off` |
 | `-q` | Prints only problems |
 
 On an error the program ends with a nonzero status and leaves existing output files as they were.
+
+The netlist never depends on the number of threads or on the GPU.
+
+`--gpu on` takes the GPU that is probably fastest, and fails without one. `--gpu auto` opens a GPU only
+if that should be faster, and continues on the processor if it fails. If a driver loses the GPU, the
+graphics library prints a panic message first, which can be ignored. For most designs the processor is
+faster, as [opening a GPU takes longer](performance.md#when-a-gpu-helps) than the whole synthesis. GPUs
+are used through Vulkan, Metal or Direct3D 12. `cargo build --release -p ferrite-cli
+--no-default-features` leaves this out, with all its dependencies.
 
 ## Verilog
 

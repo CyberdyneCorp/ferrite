@@ -10,9 +10,15 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["gpu"]
+# Simulates on WebGPU devices.
+gpu = ["dep:ferrite-gpu"]
+
 [dependencies]
 clap.workspace = true
-ferrite-synth.workspace = true
+ferrite-gpu = { workspace = true, optional = true }
+ferrite-synth = { workspace = true, features = ["threads"] }
 serde_json.workspace = true
 
 [[bin]]

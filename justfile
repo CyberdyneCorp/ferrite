@@ -2,7 +2,8 @@
 default:
     @just --list
 
-# Everything that CI checks, except the minimum Rust version.
+# What CI checks, except the minimum Rust version and PicoRV32. Without a Vulkan device, the GPU tests
+# pass without testing anything.
 ci: format lint test wasm specs equivalence
 
 format:
@@ -13,6 +14,11 @@ lint:
 
 test:
     cargo test --workspace
+    cargo test -p ferrite-cli --no-default-features
+
+# Finds the size from which a GPU simulates faster than the processor.
+crossover:
+    cargo run --release -p ferrite-gpu --example crossover
 
 # The library must build for browsers, which have no files, clocks or threads.
 wasm:

@@ -64,7 +64,7 @@ fn count_fanouts(network: &Network) -> Vec<u32> {
 /// Marks the ANDs that only feed one other AND without inversion, and so can dissolve in it.
 fn find_inner(aig: &Aig, fanouts: &[u32]) -> Vec<bool> {
     let mut inner = vec![false; aig.len()];
-    for node in 1..aig.len() as u32 {
+    for node in (1..aig.len() as u32).filter(|&node| fanouts[node as usize] > 0) {
         for fanin in aig.fanins(node).into_iter().flatten() {
             let index = fanin.node() as usize;
             if !fanin.inverted() && fanouts[index] == 1 && aig.fanins(fanin.node()).is_some() {

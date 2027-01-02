@@ -1,5 +1,6 @@
 //! The `ferrite` program.
 
+mod simulator;
 mod synth;
 
 use std::process::ExitCode;
