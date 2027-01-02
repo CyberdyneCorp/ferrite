@@ -28,7 +28,7 @@ pub use ferrite_map::{Cell, CellKind, Net, Netlist};
 pub use ferrite_sim::{CpuSimulator, LevelGraph, MAX_BATCHES, Signature, Simulator};
 pub use ferrite_verilog::{Compiled, Options, compile};
 
-use ferrite_aig::{LowerError, Network, balance, lower};
+use ferrite_aig::{LowerError, Network, Reads, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{MapError, adapt_flops, map_cells, map_luts};
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
@@ -184,7 +184,7 @@ pub fn synthesize(
         return Err(SynthError::LutSize(size));
     }
     infer_controls(&mut module);
-    let mut network = lower(&module).map_err(SynthError::Lower)?;
+    let mut network = lower(&module, reads_for(target)).map_err(SynthError::Lower)?;
     drop(module);
     if let Target::Cells(library) = target {
         adapt_flops(&mut network, library);
@@ -212,6 +212,18 @@ pub fn synthesize(
         lost_initial_values,
         sweep: report,
     })
+}
+
+/// The form of reads from memories that gives the smallest result. Measured with memories of 8 to 256
+/// words and with PicoRV32.
+fn reads_for(target: Target<'_>) -> Reads {
+    match target {
+        Target::Cells(_) => Reads::Decoded { index_bits: 5 },
+        Target::Luts(4) => Reads::Decoded { index_bits: 4 },
+        Target::Luts(5) => Reads::Decoded { index_bits: 3 },
+        // A choice of four bits fits into one LUT with 6 inputs.
+        Target::Luts(_) => Reads::Tree,
+    }
 }
 
 fn merge_equal(

@@ -1,0 +1,4 @@
+- [x] 1.1 Measure forms of reads for each target
+- [x] 1.2 Forms of reads in `ferrite-aig`, with property tests for all of them
+- [x] 1.3 Choice in `ferrite-synth`, test design for the equivalence check
+- [x] 1.4 Performance documentation

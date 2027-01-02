@@ -14,3 +14,4 @@ pub use balance::{balance, count_live_fanouts};
 pub use graph::{Aig, Lit};
 pub use lower::{LowerError, lower};
 pub use network::{Flop, Network, NetworkPort};
+pub use words::Reads;
