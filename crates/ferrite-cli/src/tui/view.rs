@@ -108,6 +108,7 @@ fn name(target: Target) -> String {
     match target {
         Target::Luts(size) => format!("LUT{size}"),
         Target::Fpga(Fpga::Ice40) => "iCE40".into(),
+        Target::Fpga(Fpga::Ice40up) => "iCE40 UP".into(),
         Target::Cells => "cells".into(),
     }
 }

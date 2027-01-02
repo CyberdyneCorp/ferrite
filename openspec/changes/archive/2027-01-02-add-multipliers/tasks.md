@@ -1,0 +1,5 @@
+- [x] 1.1 Cells without a clock in the logic, in every pass
+- [x] 1.2 Choose, split and build products
+- [x] 1.3 Target in the command line and the terminal interface
+- [x] 1.4 Proof, tried with wrong netlists
+- [x] 1.5 Tests, placement and documentation

@@ -58,6 +58,14 @@ fn required_levels(network: &Network, fanouts: &[u32]) -> Vec<u32> {
         if let Some(adder) = aig.adder_of(node).filter(|adder| adder.sum == node) {
             limit_inputs(adder, &mut required);
         }
+        if let Some(passage) = aig.passage_at(node) {
+            let outputs = passage.outputs().map(|output| required[output as usize]);
+            let limit = outputs.min().unwrap_or(0).saturating_sub(passage.levels);
+            for input in &passage.inputs {
+                let input = &mut required[input.node() as usize];
+                *input = limit.min(*input);
+            }
+        }
         if fanouts[node as usize] == 0 {
             continue;
         }

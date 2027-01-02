@@ -72,6 +72,18 @@ Smaller memories. A write that may meet a read waits for a cycle in both:
 Small designs like these depend much on the placement: with other names for the signals of `ram.v`, Yosys reaches
 283 MHz, and Ferrite the same 282 MHz. So these clocks do not show that either is faster.
 
+`just place` also places PicoRV32 on an iCE40 UP5K, once with its hardware multiplication (`ENABLE_FAST_MUL`).
+Yosys runs as `synth_ice40 -device u -dsp`:
+
+| | Logic cells | Block RAMs | Multipliers | Clock | Slowest and fastest |
+| --- | --- | --- | --- | --- | --- |
+| Ferrite, with multiplication | 2840 | 4 | 4 | 28.2 MHz | 26.9 to 28.6 |
+| Yosys, with multiplication | 2494 | 4 | 4 | 27.6 MHz | 26.1 to 28.2 |
+| Ferrite | 2260 | 4 | 0 | 30.1 MHz | 29.2 to 32.4 |
+| Yosys | 2102 | 4 | 0 | 25.8 MHz | 24.9 to 26.4 |
+
+With multiplication, the clocks are equal within the spread, and Ferrite needs 14 % more cells.
+
 ## Registers and rewriting
 
 Removing registers with one value took PicoRV32 from 86 651 to 82 439 µm², and rewriting to 81 830 µm².

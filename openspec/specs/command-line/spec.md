@@ -49,3 +49,10 @@ The complete flow SHALL be available as a library that takes sources as text and
 #### Scenario: Small design
 - **WHEN** the user asks for `--gpu auto` and the CPU is expected to finish sooner than the GPU with its start
 - **THEN** the program SHALL use the CPU and SHALL NOT open a device
+
+### Requirement: FPGA families
+The option `--fpga` SHALL take `ice40` for iCE40 HX and LP, and `ice40up` for iCE40 UltraPlus.
+
+#### Scenario: Multipliers only where they exist
+- **WHEN** a design with a product is mapped with `--fpga ice40`
+- **THEN** the netlist SHALL have no `SB_MAC16`

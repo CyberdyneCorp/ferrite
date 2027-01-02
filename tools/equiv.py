@@ -13,8 +13,8 @@ removed from the source, and as they are, for all states in which the promises h
 With --sabotage, one cell of each netlist is changed first, and the proof must then fail. This shows
 that the check finds errors at all.
 
-No method here can prove large multipliers that are built differently. With --skip, points with matching
-names are left out of the proof. They are only compared for random values, and the result says so.
+No method here can prove large multipliers that are built differently. With --skip, or a comment
+`// only simulated:` in the design, points with matching names are left out of the proof. They are only compared for random values, and the result says so.
 
 A register whose name ends in `$inverse` stores the inverse of the one in the source.
 
@@ -48,7 +48,7 @@ FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
 
 INVERSE = "$inverse"
 # FPGAs whose cells Yosys can describe.
-FPGAS = {"ice40": "read_verilog -defer +/ice40/cells_sim.v"}
+FPGAS = {name: "read_verilog -defer +/ice40/cells_sim.v" for name in ("ice40", "ice40up")}
 
 # An element of an array, and one of its bits.
 ELEMENT = re.compile(r"(.*?)\[(-?\d+)\](?:\[(\d+)\])?")
@@ -966,14 +966,23 @@ def top_of(path):
     return first.group(1) if first else path.stem
 
 
-def is_for(design, target):
-    """Designs with a comment about targets test only these."""
-    only = re.search(r"^// targets: (.*)$", design.read_text(errors="replace"), re.M)
-    return not only or str(target) in only[1].split()
+def note_of(design, name):
+    """What a comment in a design says about its test, or None."""
+    found = re.search(rf"^// {name}: (.*)$", design.read_text(errors="replace"), re.M)
+    return found and found[1]
+
+
+def targets_of(design, options):
+    """What to map a design to. Designs with a comment about FPGAs test only these."""
+    if only := note_of(design, "targets"):
+        return only.split() if options.fpga else []
+    return [*options.lut, *options.fpga, *(path.resolve() for path in options.liberty)]
 
 
 def check(job):
     design, target, promised, options = job
+    if skip := note_of(design, "only simulated"):
+        options = argparse.Namespace(**{**vars(options), "skip": skip})
     liberty = target if isinstance(target, pathlib.Path) else None
     fpga = target in FPGAS
     label = f"{design.stem} {liberty.stem if liberty else target if fpga else f'lut{target}'}"
@@ -1012,7 +1021,7 @@ def main():
     parser.add_argument("designs", nargs="*", type=pathlib.Path)
     parser.add_argument("--ferrite", default=ROOT / "target/release/ferrite")
     parser.add_argument("--lut", type=int, nargs="*", default=[3, 4, 5, 6])
-    parser.add_argument("--fpga", nargs="*", default=list(FPGAS), choices=list(FPGAS))
+    parser.add_argument("--fpga", nargs="*", default=["ice40"], choices=list(FPGAS))
     parser.add_argument("--liberty", type=pathlib.Path, nargs="*",
                         default=[ROOT / "tests/liberty/tiny.lib"])
     parser.add_argument("--dont-use", nargs="*", default=[])
@@ -1022,9 +1031,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     options = parser.parse_args()
     designs = options.designs or sorted((ROOT / "tests/designs").glob("*.v"))
-    targets = [*options.lut, *options.fpga, *(path.resolve() for path in options.liberty)]
     jobs = [(design.resolve(), target, promised, options) for design in designs
-            for target in targets if is_for(design, target) for promised in (False, True)
+            for target in targets_of(design, options) for promised in (False, True)
             if not promised or PROMISE.search(design.read_text(errors="replace"))]
     failures = 0
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:

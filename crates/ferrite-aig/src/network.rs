@@ -67,7 +67,8 @@ impl Flop {
     }
 }
 
-/// A cell of the target that the logic does not look into. Its outputs change only with a clock.
+/// A cell of the target that the logic does not look into. Its outputs change only with a clock, unless the
+/// logic has it as a [`Passage`](crate::Passage) too.
 #[derive(Clone, Debug)]
 pub struct Block {
     /// Type of the cell.
