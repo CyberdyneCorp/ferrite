@@ -84,16 +84,19 @@ A product also counts as one piece: if an operand depends on bits of the same pr
 
 ## ECP5 FPGAs
 
-`--fpga ecp5` uses LUTs with 4 and 5 inputs, carry chains, flip-flops, LUT memory and multipliers. There is no
-support for block RAM yet.
+`--fpga ecp5` uses LUTs with 4 and 5 inputs, carry chains, flip-flops, LUT memory, block RAM and
+multipliers.
 
 ```sh
 ferrite synth cpu.v --top cpu --fpga ecp5 -o cpu.json
 nextpnr-ecp5 --25k --package CABGA256 --lpf pins.lpf --json cpu.json --textcfg cpu.config
 ```
 
-An array uses LUT memory if that is smaller than registers, which holds for all but the smallest. Writes must come from
-one `always` block with a rising edge, and those of one moment must go to the same element. Reads may have any
+An array uses `DP16KD` block RAM if its reads and writes have one of the forms described for the
+[iCE40](#ice40-fpgas), and if it fills the cells with at least 2048 bits each, or 4096 if nothing writes it. It may have
+up to 16384 words. Reads that meet a write are handled in the same way.
+
+Others use LUT memory if that is smaller than registers, which holds for all but the smallest. Writes must come from one `always` block with a rising edge, and those of one moment must go to the same element. Reads may have any
 address, at any time. Each address that is read takes one more copy of the array.
 
 Products use `MULT18X18D` cells as described for the [UltraPlus](#multipliers), here with 18 by 18 bits. Ferrite does not
@@ -145,8 +148,8 @@ Everything else is an error with its place in the source. Most likely to matter:
 - signals that need a latch, as they are usually mistakes
 - logic loops without a register
 
-Arrays become registers, except for those in the [block RAM of iCE40 FPGAs](#ice40-fpgas) and the
-[LUT memory of ECP5 FPGAs](#ecp5-fpgas). Large memories are therefore expensive elsewhere. Only one `always` block may write an array, and `$readmemh` is not supported.
+Arrays become registers, except for those in the memory cells of [iCE40](#ice40-fpgas) and
+[ECP5 FPGAs](#ecp5-fpgas). Large memories are therefore expensive elsewhere. Only one `always` block may write an array, and `$readmemh` is not supported.
 
 ## Differences from Yosys
 

@@ -48,6 +48,7 @@ place: external
     cargo build --release
     python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial
     python3 tools/place.py tools/fpga/ram.v --top ram
+    python3 tools/place.py tools/fpga/ram.v --top ram --device ecp5
     python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial --device up5k
     python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial --device up5k --define FAST_MUL
     python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial --device ecp5

@@ -198,7 +198,7 @@ fn multiply(module: &mut Module, kind: Multiplier, partial: &Partial, number: us
         inputs: Vec::new(),
         outputs: Vec::new(),
         names: Vec::new(),
-        path: None,
+        path: BlockPath { from: &[], levels: 0 },
     };
     let signed = [a.signed, b.signed];
     let block = match kind {
@@ -251,7 +251,7 @@ fn mac16(graph: &mut Graph, [a, b]: [Value; 2], signed: [bool; 2], block: Block)
         ],
         inputs,
         outputs: vec![("O", 32)],
-        path: Some(BlockPath { from: &["A", "B"], levels: 6 }),
+        path: BlockPath { from: &["A", "B"], levels: 6 },
         ..block
     }
 }
@@ -284,7 +284,7 @@ fn mult18x18d(graph: &mut Graph, [a, b]: [Value; 2], signed: [bool; 2], block: B
         kind: "MULT18X18D",
         inputs,
         outputs: RESULT.map(|name| (name, 1)).to_vec(),
-        path: Some(BlockPath { from: &OPERANDS, levels: 8 }),
+        path: BlockPath { from: &OPERANDS, levels: 8 },
         ..block
     }
 }

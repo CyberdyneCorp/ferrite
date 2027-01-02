@@ -84,3 +84,5 @@ jobs:
         if: matrix.name == 'picorv32'
       - run: python3 tools/place.py target/external/picorv32.v tools/fpga/picorv32_serial.v --top picorv32_serial --device ecp5 --define FAST_MUL --seeds 1
         if: matrix.name == 'picorv32'
+      - run: python3 tools/place.py tools/fpga/ram.v --top ram --device ecp5 --seeds 1
+        if: matrix.name == 'picorv32'

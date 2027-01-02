@@ -101,6 +101,12 @@ it, in the first version for this FPGA. Those clocks are equal within the spread
 memory. LUTs with 5 inputs, which consist of two, make logic without adders about
 9 % faster than with 4 alone.
 
+Block RAM on the ECP5, median of 15 starts:
+
+| | Ferrite | Yosys |
+| --- | --- | --- |
+| `tools/fpga/ram.v`, 2048 words of 16 bits | 28 LUTs, 2 block RAMs, 265 MHz | 28, 2, 261 MHz |
+
 ## Registers and rewriting
 
 Removing registers with one value took PicoRV32 from 86 651 to 82 439 µm², and rewriting to 81 830 µm².

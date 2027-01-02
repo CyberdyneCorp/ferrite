@@ -120,10 +120,10 @@ impl Register {
     }
 }
 
-/// A way through a block without a clock. Every output depends on all its inputs.
+/// When the outputs of a block change.
 #[derive(Clone, Copy, Debug)]
 pub struct BlockPath {
-    /// Names of the inputs.
+    /// Names of the inputs that reach every output without a clock. If there are none, a clock changes them.
     pub from: &'static [&'static str],
     /// Levels of logic that take as long.
     pub levels: u32,
@@ -146,8 +146,8 @@ pub struct Block {
     pub outputs: Vec<(&'static str, u32)>,
     /// Names for bits of the outputs, each with the number of the output and the bit.
     pub names: Vec<(u32, u32, String)>,
-    /// How inputs reach the outputs without a clock, if any do.
-    pub path: Option<BlockPath>,
+    /// What the outputs wait for, and how long.
+    pub path: BlockPath,
 }
 
 /// A design without hierarchy.
