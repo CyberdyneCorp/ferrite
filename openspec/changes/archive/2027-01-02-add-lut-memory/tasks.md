@@ -1,0 +1,5 @@
+- [x] 1.1 Find arrays with all reads as they are
+- [x] 1.2 Cells, banks and the decision between cells and registers
+- [x] 1.3 Inputs of blocks that pass without a clock
+- [x] 1.4 Proof for LUT memory, tried with wrong netlists
+- [x] 1.5 Tests and documentation

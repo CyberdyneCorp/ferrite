@@ -84,13 +84,17 @@ A product also counts as one piece: if an operand depends on bits of the same pr
 
 ## ECP5 FPGAs
 
-`--fpga ecp5` uses LUTs with 4 and 5 inputs, carry chains and flip-flops. Memories become registers, and products
-LUTs, as there is no support for LUT memory, block RAM and multipliers yet.
+`--fpga ecp5` uses LUTs with 4 and 5 inputs, carry chains, flip-flops and LUT memory. There is no support for block
+RAM and multipliers yet.
 
 ```sh
 ferrite synth cpu.v --top cpu --fpga ecp5 -o cpu.json
 nextpnr-ecp5 --25k --package CABGA256 --lpf pins.lpf --json cpu.json --textcfg cpu.config
 ```
+
+An array uses LUT memory if that is smaller than registers, which holds for all but the smallest. Writes must come from
+one `always` block with a rising edge, and those of one moment must go to the same element. Reads may have any
+address, at any time. Each address that is read takes one more copy of the array.
 
 These flip-flops have one value for both power-on and reset. If a synchronous reset gives another value than
 `initial`, it becomes logic. With an asynchronous reset that is not possible: the register starts with the value of the
@@ -138,8 +142,8 @@ Everything else is an error with its place in the source. Most likely to matter:
 - signals that need a latch, as they are usually mistakes
 - logic loops without a register
 
-Arrays become registers, except for those in the [block RAM of iCE40 FPGAs](#ice40-fpgas). Large memories are
-therefore expensive elsewhere. Only one `always` block may write an array, and `$readmemh` is not supported.
+Arrays become registers, except for those in the [block RAM of iCE40 FPGAs](#ice40-fpgas) and the
+[LUT memory of ECP5 FPGAs](#ecp5-fpgas). Large memories are therefore expensive elsewhere. Only one `always` block may write an array, and `$readmemh` is not supported.
 
 ## Differences from Yosys
 

@@ -32,7 +32,7 @@ use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{
     MapError, adapt_flops, adapt_to_ecp5, adapt_to_ice40, map_cells, map_ecp5, map_ice40, map_luts,
-    use_block_ram, use_multipliers,
+    use_block_ram, use_lut_memory, use_multipliers,
 };
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
@@ -204,6 +204,9 @@ pub fn synthesize(
     infer_controls(&mut module);
     if target.is_ice40() {
         use_block_ram(&mut module);
+    }
+    if matches!(target, Target::Ecp5) {
+        use_lut_memory(&mut module);
     }
     if matches!(target, Target::Ice40Up) {
         use_multipliers(&mut module, MULTIPLIERS);

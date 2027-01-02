@@ -591,9 +591,9 @@ impl<'a> Resolver<'a> {
     fn add_block(&mut self, block: u32) -> Result<usize, u32> {
         let source = &self.draft.module.blocks[block as usize];
         let count = source.outputs.iter().map(|output| output.1).sum();
-        let mut first = if let Some(levels) = source.levels {
+        let mut first = if let Some(path) = source.path {
             let mut inputs = Vec::new();
-            for &(_, value) in &source.inputs {
+            for &(_, value) in source.inputs.iter().filter(|(name, _)| path.from.contains(name)) {
                 for lit in self.draft.word(value) {
                     inputs.push(self.known(lit).ok_or(lit.node())?);
                 }
@@ -601,7 +601,7 @@ impl<'a> Resolver<'a> {
             for input in inputs.iter_mut().filter(|input| **input == Lit::UNKNOWN) {
                 *input = Lit::FALSE;
             }
-            self.out.aig.add_passage(inputs, count, levels).node()
+            self.out.aig.add_passage(inputs, count, path.levels).node()
         } else {
             let outputs = (0..count).map(|_| self.out.aig.add_late_input(BLOCK_LEVEL));
             outputs.map(Lit::node).min().unwrap_or(0)

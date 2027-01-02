@@ -99,3 +99,39 @@ fn values_at_power_on() {
     assert_eq!(result.lost_initial_values, 1);
     assert_eq!(parameter(primitives(&result, "TRELLIS_FF")[0], "REGSET"), "RESET");
 }
+
+fn memory(depth: u32, width: u32, rest: &str) -> BTreeMap<String, usize> {
+    cells(&format!(
+        "module top(input clk, we, input [5:0] w, r, s, input [15:0] d, output [15:0] y, z);
+         reg [{}:0] m [0:{}]; {rest} endmodule",
+        width - 1,
+        depth - 1,
+    ))
+}
+
+#[test]
+fn small_arrays_use_lut_memory() {
+    let write = "always @(posedge clk) if (we) m[w] <= d;";
+    let one = |rest: &str| format!("{write} assign y = {rest}, z = 0;");
+    let count = |cells: BTreeMap<String, usize>| {
+        let of = |kind: &str| cells.get(kind).copied().unwrap_or(0);
+        (of("TRELLIS_DPR16X4"), of("TRELLIS_FF"))
+    };
+    assert_eq!(count(memory(16, 16, &one("m[r]"))), (4, 0));
+    // One copy for each address, and one bank for 16 elements.
+    assert_eq!(count(memory(16, 16, &one("m[r] ^ m[s] ^ m[r]"))), (8, 0));
+    assert_eq!(count(memory(40, 16, &one("m[r]"))), (12, 0));
+    // Registers are smaller.
+    assert_eq!(count(memory(2, 1, &one("m[r]"))), (0, 2));
+    // Constants are logic.
+    assert_eq!(count(memory(16, 16, "initial m[0] = 1; assign y = m[r], z = 0;")), (0, 0));
+}
+
+/// Only the address of a read passes through the cell without a clock. So a write may depend on a read.
+#[test]
+fn arrays_that_change_their_own_elements() {
+    let rest = "always @(posedge clk) if (we) m[w] <= m[w] ^ d; assign y = m[w], z = 0;";
+    let cells = memory(16, 16, rest);
+    // One LUT for each bit, and one that ignores writes outside of the array.
+    assert_eq!((cells["TRELLIS_DPR16X4"], cells["LUT4"]), (4, 17));
+}

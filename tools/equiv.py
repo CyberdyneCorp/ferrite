@@ -18,7 +18,7 @@ No method here can prove large multipliers that are built differently. With --sk
 
 A register whose name ends in `$inverse` stores the inverse of the one in the source.
 
-Memories in block RAM keep their content in other places, and their writes may wait for a cycle. So each bit
+Memories in block RAM or LUT memory keep their content in other places, and writes to block RAM may wait for a cycle. So each bit
 of the source's state is given as a function of the netlist's state there. The proof shows that the function
 still holds after every clock, and for the values at power-on. What a block RAM gives for an address
 that is written at the same moment counts as unknown, unless the source allows it with `no_rw_check`.
@@ -334,9 +334,9 @@ def constants_of(module, removed, free):
 
 
 class Memories:
-    """The state of arrays in block RAM, as a function of the state of the netlist."""
+    """The state of arrays in memory cells, as a function of the state of the netlist."""
 
-    def __init__(self, gold, gate, rams, aig, may_collide):
+    def __init__(self, gold, gate, rams, lut_rams, aig, may_collide):
         self.gold, self.gate, self.aig = gold, gate, aig
         self.nets = {name: bit for bit, names in gate.names.items() for name in names}
         # Constant bits have no name of their own.
@@ -345,6 +345,7 @@ class Memories:
                 self.nets.setdefault(f"{name}[{at}]" if len(net["bits"]) > 1 else name, bit)
         self.states = gate.states
         self.rams = rams
+        self.any = bool(rams or lut_rams)
         self.may_collide = may_collide
         # Every place of a bit, as there may be a copy for each read port.
         self.places = {}
@@ -356,10 +357,16 @@ class Memories:
                 if bit < width and state in self.states:
                     self.places.setdefault((memory, element, low + bit), []).append(state)
 
+        for name, memory, first, low, width in lut_rams:
+            for row, bit in ((row, bit) for row in range(16) for bit in range(width)):
+                state = self.nets.get(f"{name}.mem[{row}][{bit}]")
+                if state in self.states:
+                    self.places.setdefault((memory, first + row, low + bit), []).append(state)
+
         # The bits of the source's arrays, by register. Their first element may have any number.
-        memories = {memory for _, memory, *_ in rams}
+        memories = {memory for _, memory, *_ in [*rams, *lut_rams]}
         elements = {}
-        for _, pins in gold.flops if rams else []:
+        for _, pins in gold.flops if self.any else []:
             for name in gold.names.get(pins["Q"], []):
                 element = ELEMENT.fullmatch(name)
                 if element and element[1] in memories:
@@ -462,7 +469,7 @@ class Memories:
 
     def pairs(self, held, collisions):
         """What must be equal so that the functions in `held`, by register, still hold after a clock."""
-        if not self.rams:
+        if not self.any:
             return
         gold, later, clocks = self.gold, self.gate.after_clock(collisions), {}
         yield from self.followers.pairs(later)
@@ -709,7 +716,7 @@ def pair_up(gold, gate, aig, free, keeps_start, memories):
             _, pins, flip = gate_flops[names[0]]
             gold.bits[state] = flip_lit(gate.bits[pins["Q"]], flip)
     held = {}
-    if memories.rams:
+    if memories.any:
         for _, pins in gold.flops:
             if len(gold.bits[pins["Q"]]) == 3 and (parts := memories.parts(pins["Q"])):
                 held[pins["Q"]] = parts
@@ -765,8 +772,9 @@ def sabotage(path):
     netlist = json.loads(path.read_text())
     (module,) = netlist["modules"].values()
     for cell in module["cells"].values():
-        if cell["type"] == "SB_RAM40_4K":
-            address = cell["connections"]["RADDR"]
+        pin = {"SB_RAM40_4K": "RADDR", "TRELLIS_DPR16X4": "RAD"}.get(cell["type"])
+        if pin:
+            address = cell["connections"][pin]
             address[:2] = address[1], address[0]
             path.write_text(json.dumps(netlist))
             return
@@ -877,6 +885,16 @@ def block_rams(netlist):
     return found
 
 
+def lut_rams(netlist):
+    """Name, memory, first element, lowest bit and width of each LUT memory in a netlist."""
+    if netlist.suffix != ".json":
+        return []
+    (module,) = json.loads(netlist.read_text())["modules"].values()
+    return [(name, notes["memory"], *(int(notes[f"memory_{what}"]) for what in ("first", "bit", "width")))
+            for name, cell in module["cells"].items() if cell["type"] == "TRELLIS_DPR16X4"
+            for notes in [cell["attributes"]]]
+
+
 def prove(design, includes, top, netlist, target, folder, promised, options):
     timeout = options.timeout
     liberty = target if isinstance(target, pathlib.Path) else None
@@ -902,11 +920,11 @@ def prove(design, includes, top, netlist, target, folder, promised, options):
                              # Joins the write ports that the model of a block RAM has for each bit.
                              "memory_share; ")
         source, mapped = source.result(), mapped.result()
-    free, rams = set(), block_rams(netlist)
+    free, rams = set(), (block_rams(netlist), lut_rams(netlist))
     may_collide = not ANY_ON_COLLISION.search(design.read_text(errors="replace"))
     while True:
         equal, wrong, detail = compare(source, mapped, folder, promised, free, not liberty,
-                                       (rams, may_collide), options)
+                                       (*rams, may_collide), options)
         # A register that leaves its value is no constant, but may still not matter.
         changing = {name for name in wrong if isinstance(name, Constant)}
         if equal is not False or not changing:
@@ -929,7 +947,7 @@ def compare(source, mapped, folder, promised, free, keeps_start, rams, options):
     aig = Aig()
     gold, gate = Design(source, aig), Design(mapped, aig)
     pairs, registers = pair_up(gold, gate, aig, free, keeps_start,
-                               Memories(gold, gate, rams[0], aig, rams[1]))
+                               Memories(gold, gate, rams[0], rams[1], aig, rams[2]))
     holds = promises_hold(gold, aig) if promised else 1
     hard = [options.skip is not None and not isinstance(name, Constant)
             and re.search(options.skip, name) is not None for name, _, _ in pairs]
