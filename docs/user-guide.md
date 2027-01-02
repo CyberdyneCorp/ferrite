@@ -36,6 +36,29 @@ faster, as [opening a GPU takes longer](performance.md#when-a-gpu-helps) than th
 are used through Vulkan, Metal or Direct3D 12. `cargo build --release -p ferrite-cli
 --no-default-features` leaves this out, with all its dependencies.
 
+## Terminal interface
+
+```sh
+ferrite tui cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu.json
+```
+
+`ferrite tui` synthesizes the design and stays open. It lists all runs with size, depth and time, and
+compares each with the last run for the same target. Edit the source, press `r`, and the new run shows
+what the edit changed. It takes the options of `ferrite synth` except `--lut`, `--stats` and `-q`.
+
+| Key | Meaning |
+| --- | --- |
+| `r` | Reads the sources again and synthesizes |
+| `t` | Next target: the library if there is one, then LUTs with 4, 6, 5 and 3 inputs |
+| `e` | Turns the search for equal logic on or off |
+| `w` | Writes the netlist of the last run to the file given with `-o` |
+| `↑` `↓` | Selects the run whose cells are shown |
+| `PgUp` `PgDn` | Scrolls the cells |
+| `q`, `Esc` | Quits, even during a run |
+
+It is built with [Termite](https://github.com/vanedaltro/termite), and is left out by `--no-default-features`.
+Add `--features tui` to have it without GPU support.
+
 ## Verilog
 
 Ferrite reads the synthesizable part of Verilog-2005: modules and parameters, `generate`, continuous

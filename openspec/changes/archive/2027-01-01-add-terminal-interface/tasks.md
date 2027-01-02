@@ -1,0 +1,5 @@
+- [x] 1.1 Share one run between `synth` and `tui`
+- [x] 1.2 State and screen, with tests on a headless session
+- [x] 1.3 Worker thread, key bindings, writing netlists
+- [x] 1.4 Check in a real terminal
+- [x] 1.5 User guide, README, roadmap, and a check in CI that the feature can be left out

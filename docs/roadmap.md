@@ -1,6 +1,6 @@
 # Roadmap
 
-Each milestone is one or more OpenSpec changes. M0, M1 and the first part of M2 are specified so
+Each milestone is one or more OpenSpec changes. M0, M1, T1 and the first part of M2 are specified so
 far; later ones are direction, not commitment.
 
 | Milestone | Outcome | Done when |
@@ -21,8 +21,8 @@ below confirms it.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
-T1 depends on no other milestone and can start at any time. It will be a feature of the program that can
-be left out. The libraries stay free of it, so that they still build for browsers.
+T1 is done. Starting runs when a file changes, and browsing the netlist, may follow. The libraries stay
+free of it, so that they still build for browsers.
 
 ## Benchmarks
 

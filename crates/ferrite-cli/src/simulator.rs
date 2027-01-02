@@ -18,17 +18,23 @@ pub(crate) struct ChosenSimulator {
     processor: CpuSimulator,
     threads: usize,
     used: String,
+    warning: Option<String>,
 }
 
 impl ChosenSimulator {
     pub(crate) fn new(choice: GpuChoice, threads: usize) -> Self {
         let processor = CpuSimulator::with_threads(threads);
-        Self { choice, processor, threads, used: String::new() }
+        Self { choice, processor, threads, used: String::new(), warning: None }
     }
 
     /// The device that simulated last.
     pub(crate) fn used(&self) -> &str {
         &self.used
+    }
+
+    /// Why no GPU was used although one seemed worth it.
+    pub(crate) fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
     }
 
     fn on_processor(&mut self, graph: &LevelGraph, batches: u32) -> Result<Vec<Signature>, String> {
@@ -53,7 +59,7 @@ impl Simulator for ChosenSimulator {
                 Ok(signatures)
             }
             Err(message) if self.choice == GpuChoice::Auto => {
-                eprintln!("warning: the GPU is not used: {message}");
+                self.warning = Some(format!("warning: the GPU is not used: {message}\n"));
                 self.on_processor(graph, batches)
             }
             Err(message) => Err(message),

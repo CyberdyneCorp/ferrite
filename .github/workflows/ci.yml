@@ -40,7 +40,7 @@ jobs:
         env:
           FERRITE_REQUIRE_GPU: 1
       - run: cargo +stable test -p ferrite-cli --no-default-features
-      - run: "! cargo +stable tree -p ferrite-cli --no-default-features -e normal | grep wgpu"
+      - run: "! cargo +stable tree -p ferrite-cli --no-default-features -e normal | grep -E 'wgpu|termite'"
 
   specs:
     runs-on: ubuntu-latest

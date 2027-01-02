@@ -1,7 +1,10 @@
 //! The `ferrite` program.
 
+mod job;
 mod simulator;
 mod synth;
+#[cfg(feature = "tui")]
+mod tui;
 
 use std::process::ExitCode;
 
@@ -19,16 +22,23 @@ struct Arguments {
 enum Command {
     /// Synthesize a design.
     Synth(synth::Arguments),
+    /// Synthesize and compare in a terminal interface.
+    #[cfg(feature = "tui")]
+    Tui(tui::Arguments),
 }
 
 /// Deeply nested sources need more stack than the main thread has.
 const STACK_SIZE: usize = 256 << 20;
 
 fn main() -> ExitCode {
-    let Command::Synth(arguments) = Arguments::parse().command;
+    let command = Arguments::parse().command;
     let worker = std::thread::Builder::new()
         .stack_size(STACK_SIZE)
-        .spawn(move || synth::run(&arguments))
+        .spawn(move || match command {
+            Command::Synth(arguments) => synth::run(&arguments),
+            #[cfg(feature = "tui")]
+            Command::Tui(arguments) => tui::run(arguments),
+        })
         .map(std::thread::JoinHandle::join);
     match worker {
         Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
