@@ -244,8 +244,8 @@ impl Graph {
         self.add_node(Op::Output { block, output }, width)
     }
 
-    /// Makes an operation without operands another one without operands, for everything that reads it.
-    pub(crate) fn replace_leaf(&mut self, value: Value, op: Op) {
+    /// Makes an operation one without operands, for everything that reads it.
+    pub(crate) fn replace_with_leaf(&mut self, value: Value, op: Op) {
         let node = &mut self.nodes[value.0 as usize];
         self.index.remove(node);
         node.op = op;

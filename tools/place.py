@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Places and routes designs on an iCE40 HX8K with nextpnr, as synthesized by Ferrite and by Yosys.
 
-The result of nextpnr depends on a random start, so the median of several starts counts. Without
---block-ram, Yosys does not use block RAM, for designs in which Ferrite cannot use it yet.
+The result of nextpnr depends on a random start, so the median of several starts counts.
 """
 
 import argparse
@@ -38,13 +37,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("designs", nargs="+", type=pathlib.Path)
     parser.add_argument("--top", required=True)
-    parser.add_argument("--block-ram", action="store_true", help="let Yosys use block RAM")
     parser.add_argument("--seeds", type=int, default=5)
     parser.add_argument("--jobs", type=int, default=4)
     options = parser.parse_args()
     sources = " ".join(str(path) for path in options.designs)
-    memory = "" if options.block_ram else "-nobram"
-    yosys = f"read_verilog {sources}; synth_ice40 -flatten {memory} -top {options.top}"
+    yosys = f"read_verilog {sources}; synth_ice40 -flatten -top {options.top}"
     with tempfile.TemporaryDirectory() as folder, \
             concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         folder = pathlib.Path(folder)

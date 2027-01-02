@@ -13,7 +13,9 @@ mod module;
 pub use bits::Bits;
 pub use control::infer_controls;
 pub use graph::{Graph, ListId, Node, Op, Value};
-pub use memory::{Array, Lane, Memory, ReadPort, WritePort, exclude_each_other, find_memories};
+pub use memory::{
+    Array, Lane, Memory, ReadPort, ReadResult, WritePort, exclude_each_other, find_memories,
+};
 pub use module::{
     AsyncReset, Block, Direction, Driver, Module, Port, Register, RegisterId, SyncReset, Wire,
     WireId,

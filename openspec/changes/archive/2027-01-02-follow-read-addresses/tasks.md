@@ -1,0 +1,4 @@
+- [x] 1.1 Follow addresses back to registers
+- [x] 1.2 Read ahead, and forward writes
+- [x] 1.3 Proof with an invariant, tried with wrong netlists
+- [x] 1.4 Tests, placement and documentation

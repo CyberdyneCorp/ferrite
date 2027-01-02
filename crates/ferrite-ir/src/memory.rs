@@ -1,4 +1,5 @@
-//! Finds arrays that fit memory cells: one write port, and reads that a register stores at once.
+//! Finds arrays that fit memory cells: one write port, and reads that a register stores at once, or whose
+//! address comes from a register.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -48,7 +49,23 @@ pub struct WritePort {
     pub lanes: Vec<Lane>,
 }
 
-/// A read port of a memory. It gives the value from before a write at the same moment.
+/// What a read port serves.
+#[derive(Clone, Debug)]
+pub enum ReadResult {
+    /// Registers that hold the value from before a write at the same moment, each with the lowest bit that it
+    /// reads.
+    Registers(Vec<(RegisterId, u32)>),
+    /// A value that shows the element at any time, also after later writes. The address of the port is
+    /// the one that the registers with the number of the element get at the next edge.
+    Always {
+        /// The value to replace.
+        value: Value,
+        /// Names of the registers for each bit of the address, or `0` and `1`.
+        address: Vec<String>,
+    },
+}
+
+/// A read port of a memory.
 #[derive(Clone, Debug)]
 pub struct ReadPort {
     /// Reads with its rising edge.
@@ -57,8 +74,8 @@ pub struct ReadPort {
     pub address: Value,
     /// One bit that is 1 when the port reads. Otherwise, it keeps its value.
     pub enable: Value,
-    /// Registers that hold the result, each with the lowest bit that it reads.
-    pub registers: Vec<(RegisterId, u32)>,
+    /// What the port serves.
+    pub result: ReadResult,
 }
 
 /// An array that fits memory cells.
@@ -88,7 +105,8 @@ impl Memory {
     }
 }
 
-/// Finds the arrays whose reads all go straight into registers without resets and initial values. Use it
+/// Finds the arrays whose reads all go straight into registers without resets and initial values, or have
+/// an address that comes straight from registers. Use it
 /// after [`infer_controls`](crate::infer_controls), which finds the enables of these registers.
 #[must_use]
 pub fn find_memories(module: &mut Module) -> Vec<Memory> {
@@ -104,11 +122,12 @@ pub fn find_memories(module: &mut Module) -> Vec<Memory> {
     let mut memories = Vec::new();
     for (at, write) in writes.into_iter().enumerate() {
         let array = &module.arrays[at];
-        let Some(registers) = uses.readers(module, array.wire) else { continue };
-        let Some(write) = write.filter(|_| !registers.is_empty()) else { continue };
+        let Some(readers) = uses.readers(module, array.wire) else { continue };
+        let Some(write) = write.filter(|_| !readers.is_empty()) else { continue };
         let depth = module.wires[array.wire.0 as usize].width / array.width;
         let array = module.arrays[at].clone();
-        let reads = read_ports(module, registers, depth);
+        let clock = write.as_ref().map(|write| write.clock);
+        let Some(reads) = read_ports(module, &array, clock, readers, depth) else { continue };
         memories.push(Memory {
             name: module.wires[array.wire.0 as usize].name.clone(),
             width: array.width,
@@ -122,16 +141,48 @@ pub fn find_memories(module: &mut Module) -> Vec<Memory> {
     memories
 }
 
-/// A register that stores some bits of an element, and the number of the element.
+/// A reader of an element, and the number of the element.
 struct Reader {
-    register: RegisterId,
     index: Value,
-    lo: u32,
+    by: ReadBy,
 }
 
-fn read_ports(module: &mut Module, readers: Vec<Reader>, depth: u32) -> Vec<ReadPort> {
+enum ReadBy {
+    /// A register stores bits from `lo` on.
+    Register { register: RegisterId, lo: u32 },
+    /// Something else uses the value.
+    Value(Value),
+}
+
+/// The read ports for all readers, or `None` if memory cells cannot serve one of them.
+fn read_ports(
+    module: &mut Module,
+    array: &Array,
+    clock: Option<Value>,
+    readers: Vec<Reader>,
+    depth: u32,
+) -> Option<Vec<ReadPort>> {
     let mut ports: Vec<ReadPort> = Vec::new();
-    for Reader { register, index, lo } in readers {
+    for Reader { index, by } in readers {
+        let (register, lo) = match by {
+            ReadBy::Register { register, lo } => (register, lo),
+            ReadBy::Value(value) => {
+                let mut source = AddressSource { module, clock, starts: false };
+                let (next, mut address) = source.follow(index)?;
+                let (clock, starts) = (source.clock?, source.starts);
+                // The cells cannot show a known element before the first edge.
+                if starts && array.initial.as_ref().is_some_and(|bits| !bits.is_all_unknown()) {
+                    return None;
+                }
+                let width = Memory::address_width(depth);
+                address.resize(width as usize, address.last()?.clone());
+                let (address_next, enable) =
+                    (module.graph.extend(next, width, true), module.graph.number(1, 1));
+                let result = ReadResult::Always { value, address };
+                ports.push(ReadPort { clock, address: address_next, enable, result });
+                continue;
+            }
+        };
         let source = &module.registers[register.0 as usize];
         let clock = module.behind_wires(source.clock, |_| false);
         let graph = &mut module.graph;
@@ -140,14 +191,92 @@ fn read_ports(module: &mut Module, readers: Vec<Reader>, depth: u32) -> Vec<Read
         let same = |port: &&mut ReadPort| {
             (port.clock, port.address, port.enable) == (clock, address, enable)
         };
-        if let Some(port) = ports.iter_mut().find(same) {
-            port.registers.push((register, lo));
+        let same = ports.iter_mut().filter(same).find_map(|port| match &mut port.result {
+            ReadResult::Registers(registers) => Some(registers),
+            ReadResult::Always { .. } => None,
+        });
+        if let Some(registers) = same {
+            registers.push((register, lo));
         } else {
-            let registers = vec![(register, lo)];
-            ports.push(ReadPort { clock, address, enable, registers });
+            let result = ReadResult::Registers(vec![(register, lo)]);
+            ports.push(ReadPort { clock, address, enable, result });
         }
     }
-    ports
+    Some(ports)
+}
+
+/// Follows the number of an element back to registers.
+struct AddressSource<'a> {
+    module: &'a mut Module,
+    /// The clock that all of them must have.
+    clock: Option<Value>,
+    /// Whether one of them has a known value at power-on.
+    starts: bool,
+}
+
+impl AddressSource<'_> {
+    /// What a value becomes with the next edge, and the names of its bits. `None` if it has other sources than
+    /// registers with the same rising edge.
+    fn follow(&mut self, value: Value) -> Option<(Value, Vec<String>)> {
+        let value = self.module.behind_wires(value, |_| false);
+        let width = self.module.graph.width(value);
+        match self.module.graph.node(value).op {
+            Op::Constant(_) => {
+                let bits = self.module.graph.constant_of(value)?;
+                let names =
+                    (0..width).map(|bit| bits.get(bit).map(|bit| u8::from(bit).to_string()));
+                Some((value, names.collect::<Option<_>>()?))
+            }
+            Op::Slice { of, lo } => {
+                let (next, names) = self.follow(of)?;
+                let names = names[lo as usize..(lo + width) as usize].to_vec();
+                Some((self.module.graph.slice(next, lo, width), names))
+            }
+            Op::SignExtend(of) => {
+                let (next, mut names) = self.follow(of)?;
+                names.resize(width as usize, names.last()?.clone());
+                Some((self.module.graph.extend(next, width, true), names))
+            }
+            Op::Concat(list) => {
+                let (mut parts, mut all) = (Vec::new(), Vec::new());
+                for part in self.module.graph.list(list).to_vec() {
+                    let (next, names) = self.follow(part)?;
+                    parts.push(next);
+                    all.extend(names);
+                }
+                Some((self.module.graph.concat(&parts), all))
+            }
+            Op::Register(id) => self.register(id),
+            _ => None,
+        }
+    }
+
+    fn register(&mut self, id: RegisterId) -> Option<(Value, Vec<String>)> {
+        let register = self.module.registers[id.0 as usize].clone();
+        let clock = self.module.behind_wires(register.clock, |_| false);
+        let data = self.module.behind_wires(register.next, |_| false);
+        // The result of another memory would have to be known a clock earlier.
+        let data = match self.module.graph.node(data).op {
+            Op::Slice { of, .. } => self.module.behind_wires(of, |_| false),
+            _ => data,
+        };
+        let from_array = matches!(self.module.graph.node(data).op, Op::Select { .. });
+        let same_clock = *self.clock.get_or_insert(clock) == clock;
+        if !same_clock || register.falling || register.async_reset.is_some() || from_array {
+            return None;
+        }
+        self.starts |= register.initial.as_ref().is_some_and(|bits| !bits.is_all_unknown());
+        let graph = &mut self.module.graph;
+        let mut next = register.next;
+        if let Some(enable) = register.enable {
+            next = graph.mux(enable, next, register.hold);
+        }
+        if let Some(reset) = register.sync_reset {
+            let value = graph.constant(reset.value);
+            next = graph.mux(reset.active, value, next);
+        }
+        Some((next, register.names))
+    }
 }
 
 /// The write port of an array, `Some(None)` if nothing writes, or `None` if it does not fit one port.
@@ -332,7 +461,7 @@ impl Uses {
         self.of.get(&value).map_or(&[], Vec::as_slice)
     }
 
-    /// The registers that store the elements of an array, or `None` if something else reads it.
+    /// Everything that reads elements of an array, or `None` if something reads the array in another way.
     fn readers(&self, module: &Module, array: WireId) -> Option<Vec<Reader>> {
         let graph = &module.graph;
         let wire =
@@ -345,25 +474,43 @@ impl Uses {
             if stride != width || graph.width(select) != width {
                 return None;
             }
-            for &by in self.of(select) {
-                let (lo, users) = match by {
-                    Use::Node(slice) => match graph.node(slice).op {
-                        Op::Slice { lo, .. } => (lo, self.of(slice).to_vec()),
-                        _ => return None,
-                    },
-                    other => (0, vec![other]),
-                };
-                for by in users {
-                    let Use::Register(register) = by else { return None };
-                    if !module.registers[register.0 as usize].only_stores() {
-                        return None;
-                    }
-                    readers.push(Reader { register, index, lo });
+            match self.registers(module, select) {
+                Some(registers) => {
+                    readers.extend(registers.into_iter().map(|(register, lo)| Reader {
+                        index,
+                        by: ReadBy::Register { register, lo },
+                    }))
                 }
+                None => readers.push(Reader { index, by: ReadBy::Value(select) }),
             }
         }
-        readers.sort_by_key(|reader| reader.register);
+        readers.sort_by_key(|reader| match reader.by {
+            ReadBy::Register { register, .. } => (0, register.0),
+            ReadBy::Value(value) => (1, value.0),
+        });
         Some(readers)
+    }
+
+    /// The registers that store a value, each with its lowest bit, or `None` if something else reads it.
+    fn registers(&self, module: &Module, value: Value) -> Option<Vec<(RegisterId, u32)>> {
+        let mut registers = Vec::new();
+        for &by in self.of(value) {
+            let (lo, users) = match by {
+                Use::Node(slice) => match module.graph.node(slice).op {
+                    Op::Slice { lo, .. } => (lo, self.of(slice)),
+                    _ => return None,
+                },
+                _ => (0, &[by][..]),
+            };
+            for &by in users {
+                let Use::Register(register) = by else { return None };
+                if !module.registers[register.0 as usize].only_stores() {
+                    return None;
+                }
+                registers.push((register, lo));
+            }
+        }
+        Some(registers)
     }
 }
 

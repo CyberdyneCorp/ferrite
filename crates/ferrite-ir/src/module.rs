@@ -180,11 +180,16 @@ impl Module {
 
     /// Gives the output of a register another value. The register is no longer in use then.
     pub fn replace_register(&mut self, id: RegisterId, value: Value) {
-        let wire = WireId(self.wires.len() as u32);
-        let width = self.graph.width(value);
         let name = format!("{}$value", self.registers[id.0 as usize].names[0]);
-        self.wires.push(Wire { name, width, drivers: vec![Driver { lo: 0, value }] });
-        let output = self.graph.register(id, width);
-        self.graph.replace_leaf(output, Op::Wire(wire));
+        let output = self.graph.register(id, self.graph.width(value));
+        self.replace(output, value, name);
+    }
+
+    /// Lets everything that reads `old` read `new` instead, through a wire with the given name.
+    pub fn replace(&mut self, old: Value, new: Value, name: String) {
+        let wire = WireId(self.wires.len() as u32);
+        let width = self.graph.width(new);
+        self.wires.push(Wire { name, width, drivers: vec![Driver { lo: 0, value: new }] });
+        self.graph.replace_with_leaf(old, Op::Wire(wire));
     }
 }

@@ -110,6 +110,26 @@ fn memories_use_block_ram() {
     assert_eq!(memory_cells("[15:0] q", wide), (2, 0));
 }
 
+/// The block RAM reads what the address register gets next, and a write at that moment is forwarded.
+#[test]
+fn reads_may_follow_an_address_register() {
+    let register = "reg [7:0] m [0:511]; reg [8:0] a, b;
+                    always @(posedge c) begin if (we) m[wa] <= d; a <= ra; if (re) b <= ra; end";
+    // One register tells where the last write went, and 8 what it was. `a` is not needed any more.
+    let one = format!("{register} always @* q = m[a];");
+    assert_eq!(memory_cells("[7:0] q", &one), (1, 9));
+    // Another port shares what was written, and `b` is needed to keep its value.
+    let two = format!("{register} always @* q = m[a] ^ m[b];");
+    assert_eq!(memory_cells("[7:0] q", &two), (2, 19));
+    let rom = "reg [7:0] m [0:511]; reg [8:0] a; integer i;
+               initial for (i = 0; i < 512; i = i + 1) m[i] = i * 3;
+               always @(posedge c) a <= ra; always @* q = m[a];";
+    assert_eq!(memory_cells("[7:0] q", rom), (1, 0));
+    // The cell could not show element 0 at power-on.
+    let starts = rom.replace("integer i;", "integer i; initial a = 0;");
+    assert_eq!(memory_cells("[7:0] q", &starts).0, 0);
+}
+
 /// What a block RAM cannot do stays in flip-flops.
 #[test]
 fn other_memories_stay_registers() {
@@ -118,6 +138,12 @@ fn other_memories_stay_registers() {
         (
             "reg [7:0] m [0:63]; always @(posedge c) if (we) m[wa[5:0]] <= d; always @* q = m[ra[5:0]];",
             512,
+        ),
+        // The address changes with another edge than the array.
+        (
+            "reg [7:0] m [0:63]; reg [5:0] a; always @(posedge c) if (we) m[wa[5:0]] <= d;
+          always @(negedge c) a <= ra; always @* q = m[a];",
+            518,
         ),
         // The result has a reset.
         (

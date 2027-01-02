@@ -49,17 +49,20 @@ The ratio of the times depends on the load of the machine, and varies by about a
 ## After placement and routing
 
 `just place` places and routes PicoRV32 on an iCE40 HX8K with nextpnr, and takes the median of five starts. Here
-Yosys is version 0.72 with `synth_ice40`, and uses no block RAM, as Ferrite cannot
-use it for PicoRV32's registers yet.
+Yosys is version 0.72 with `synth_ice40`.
 
-| | Logic cells | Clock | Slowest and fastest |
-| --- | --- | --- | --- |
-| Ferrite | 4609 | 76.7 MHz | 74.7 to 77.6 |
-| Ferrite, without carry chains | 4918 | 73.9 MHz | 71.5 to 77.0 |
-| Yosys | 4885 | 61.4 MHz | 60.0 to 65.1 |
-| Yosys, without carry chains | 5052 | 39.9 MHz | 38.9 to 40.3 |
+| | Logic cells | Block RAMs | Clock | Slowest and fastest |
+| --- | --- | --- | --- | --- |
+| Ferrite | 2260 | 4 | 82.3 MHz | 76.3 to 86.2 |
+| Yosys | 2100 | 4 | 61.8 MHz | 59.0 to 63.2 |
+| Yosys, without carry chains | 2317 | 4 | 42.1 MHz | 41.6 to 43.9 |
+| Ferrite, without block RAM | 4609 | 0 | 76.7 MHz | 74.7 to 77.6 |
+| Yosys, without block RAM | 4885 | 0 | 61.4 MHz | 60.0 to 65.1 |
 
-Memories in block RAM, where both use it. A write that may meet a read waits for a cycle in both:
+With block RAM, Ferrite's result is a third faster and needs 8 % more cells. The rows without it are from before
+Ferrite could use it here.
+
+Smaller memories. A write that may meet a read waits for a cycle in both:
 
 | | Ferrite | Yosys |
 | --- | --- | --- |
@@ -67,8 +70,7 @@ Memories in block RAM, where both use it. A write that may meet a read waits for
 | `tests/designs/ram_ports.v` | 159 logic cells, 7 block RAMs, 301 MHz | 142, 7, 233 MHz |
 
 Small designs like these depend much on the placement: with other names for the signals of `ram.v`, Yosys reaches
-283 MHz, and Ferrite the same 282 MHz. So these clocks do
-not show that either is faster.
+283 MHz, and Ferrite the same 282 MHz. So these clocks do not show that either is faster.
 
 ## Registers and rewriting
 

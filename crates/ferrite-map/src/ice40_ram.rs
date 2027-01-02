@@ -2,10 +2,13 @@
 //!
 //! What a block RAM gives for an address that is written at the same moment is not documented. Where that can
 //! happen, the write waits for a cycle, and registers serve the reads that come in between.
+//!
+//! Where the address of a read comes from a register, the block RAM reads what that register gets next. Such
+//! a read must show a write at the same moment, which registers give to it then.
 
 use ferrite_ir::{
-    Bits, Block, Graph, Lane, Memory, Module, ReadPort, Register, RegisterId, Value, WritePort,
-    exclude_each_other, find_memories,
+    Bits, Block, Graph, Lane, Memory, Module, ReadPort, ReadResult, Register, RegisterId, Value,
+    WritePort, exclude_each_other, find_memories,
 };
 
 /// Bits of an address of a block RAM, and how many of them choose one of 256 rows with 16 bits.
@@ -26,12 +29,12 @@ pub fn use_block_ram(module: &mut Module) {
             continue;
         }
         let Some(delayed) = needs_delay(&mut module.graph, &memory) else { continue };
-        Builder { module, memory }.build(delayed);
+        Builder { module, memory, written: Vec::new() }.build(delayed);
     }
 }
 
-/// Whether a read may meet a write to the same element. `None` if it may with another clock, so that
-/// a delay would change more than these reads.
+/// Whether the write has to wait, as a read into a register may meet it. `None` if other reads forbid that, as
+/// they have another clock or show the element at any time.
 fn needs_delay(graph: &mut Graph, memory: &Memory) -> Option<bool> {
     let Some(write) = memory.write.as_ref().filter(|_| !memory.any_on_collision) else {
         return Some(false);
@@ -40,10 +43,11 @@ fn needs_delay(graph: &mut Graph, memory: &Memory) -> Option<bool> {
         let mut lanes = write.lanes.iter();
         lanes.any(|lane| !exclude_each_other(graph, lane.enable, read.enable))
     };
-    let one_clock = memory.reads.iter().all(|read| read.clock == write.clock);
-    let mut same = memory.reads.iter().filter(|read| read.clock == write.clock);
+    let stored = |read: &&ReadPort| matches!(read.result, ReadResult::Registers(_));
+    let can_wait = memory.reads.iter().all(|read| read.clock == write.clock && stored(&read));
+    let mut same = memory.reads.iter().filter(stored).filter(|read| read.clock == write.clock);
     match same.any(|read| meets(graph, read)) {
-        true => one_clock.then_some(true),
+        true => can_wait.then_some(true),
         false => Some(false),
     }
 }
@@ -80,6 +84,8 @@ impl Shape {
 struct Builder<'a> {
     module: &'a mut Module,
     memory: Memory,
+    /// What the last edge wrote, for each lane.
+    written: Vec<Value>,
 }
 
 impl Builder<'_> {
@@ -90,7 +96,16 @@ impl Builder<'_> {
         for number in 0..self.memory.reads.len() {
             let read = self.memory.reads[number].clone();
             let data = self.add_cells(number, &read, delayed);
-            for &(register, lo) in &read.registers {
+            let registers = match &read.result {
+                ReadResult::Registers(registers) => registers,
+                ReadResult::Always { value, .. } => {
+                    let shown = self.show_writes(number, &read, data);
+                    let name = format!("{}$ram{number}$value", self.memory.name);
+                    self.module.replace(*value, shown, name);
+                    continue;
+                }
+            };
+            for &(register, lo) in registers {
                 let width = self.module.registers[register.0 as usize].width();
                 let mut value = self.module.graph.slice(data, lo, width);
                 if delayed && let Some(write) = self.memory.write.clone() {
@@ -127,24 +142,48 @@ impl Builder<'_> {
         output
     }
 
+    /// Names for bits that belong to the memory.
+    fn names(&self, what: &str, lo: u32, width: u32) -> Vec<String> {
+        (lo..lo + width).map(|bit| format!("{}${what}[{bit}]", self.memory.name)).collect()
+    }
+
+    /// Takes what was written at the edge with which the block RAM read the same address.
+    fn show_writes(&mut self, number: usize, read: &ReadPort, stored: Value) -> Value {
+        let Some(write) = self.memory.write.clone() else { return stored };
+        let same = self.module.graph.equal(write.address, read.address);
+        let mut parts = Vec::new();
+        for (at, lane) in write.lanes.iter().enumerate() {
+            let hit = self.module.graph.and(lane.enable, same);
+            let names = self.names(&format!("ram{number}$forward"), lane.lo, 1);
+            let hit = self.register(names, read.clock, None, hit, false);
+            // All read ports share what was written.
+            while self.written.len() <= at {
+                let lane = &write.lanes[self.written.len()];
+                let names = self.names("written", lane.lo, lane.width);
+                let data = self.register(names, write.clock, None, lane.data, false);
+                self.written.push(data);
+            }
+            let graph = &mut self.module.graph;
+            let stored = graph.slice(stored, lane.lo, lane.width);
+            parts.push(graph.mux(hit, self.written[at], stored));
+        }
+        self.module.graph.concat(&parts)
+    }
+
     /// Lets a write port wait for one cycle.
     fn delay(&mut self, write: &WritePort) -> WritePort {
-        let name = self.memory.name.clone();
-        let numbered = |what: &str, lo: u32, width: u32| -> Vec<String> {
-            (lo..lo + width).map(|bit| format!("{name}${what}[{bit}]")).collect()
-        };
         let clock = write.clock;
         let mut any = self.module.graph.number(1, 0);
         let mut lanes = Vec::new();
         for lane in &write.lanes {
             any = self.module.graph.or(any, lane.enable);
-            let names = numbered("write_enable", lane.lo, 1);
+            let names = self.names("write_enable", lane.lo, 1);
             let enable = self.register(names, clock, None, lane.enable, true);
-            let names = numbered("write_data", lane.lo, lane.width);
+            let names = self.names("write_data", lane.lo, lane.width);
             let data = self.register(names, clock, Some(lane.enable), lane.data, false);
             lanes.push(Lane { enable, data, ..*lane });
         }
-        let names = numbered("write_address", 0, self.module.graph.width(write.address));
+        let names = self.names("write_address", 0, self.module.graph.width(write.address));
         let address = self.register(names, clock, Some(any), write.address, false);
         WritePort { clock, address, lanes }
     }
@@ -206,15 +245,19 @@ impl Builder<'_> {
             inputs.extend([("RCLK", read.clock), ("RCLKE", read.enable), ("RE", one)]);
             inputs.push(("RADDR", address));
             let name = &self.memory.name;
+            let mut attributes = vec![
+                ("memory", name.clone()),
+                ("memory_bit", lo.to_string()),
+                ("memory_width", width.to_string()),
+            ];
+            if let ReadResult::Always { address, .. } = &read.result {
+                attributes.push(("read_address", address.join(" ")));
+            }
             self.module.blocks.push(Block {
                 kind: "SB_RAM40_4K",
                 name: format!("{name}$ram{number}[{lo}]"),
                 parameters: self.parameters(shape, lo, width),
-                attributes: vec![
-                    ("memory", name.clone()),
-                    ("memory_bit", lo.to_string()),
-                    ("memory_width", width.to_string()),
-                ],
+                attributes,
                 inputs,
                 outputs: vec![("RDATA", ROW_BITS)],
                 names: self.output_names(shape, read, lo, width, delayed),
@@ -242,7 +285,8 @@ impl Builder<'_> {
     }
 
     fn is_read(&self, read: &ReadPort, lo: u32, width: u32) -> bool {
-        read.registers.iter().any(|&(register, from)| {
+        let ReadResult::Registers(registers) = &read.result else { return true };
+        registers.iter().any(|&(register, from)| {
             let to = from + self.module.registers[register.0 as usize].width();
             from < lo + width && lo < to
         })
@@ -322,7 +366,8 @@ impl Builder<'_> {
         delayed: bool,
     ) -> Vec<(u32, u32, String)> {
         let mut names = Vec::new();
-        for &(register, from) in &read.registers {
+        let ReadResult::Registers(registers) = &read.result else { return names };
+        for &(register, from) in registers {
             let register = &self.module.registers[register.0 as usize];
             for (bit, name) in (from..).zip(&register.names) {
                 if (lo..lo + width).contains(&bit) {
