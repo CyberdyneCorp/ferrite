@@ -44,7 +44,11 @@ use ferrite_timing::{analyze, improve};
 const MAX_CUTS: usize = 16;
 
 /// Larger pieces of logic take several times as long, and make PicoRV32 no smaller.
-const REWRITE_LIMITS: RewriteLimits = RewriteLimits { leaves: 4, cuts: 8 };
+const REWRITE_LIMITS: RewriteLimits = RewriteLimits { leaves: 4, cuts: 8, cone: 0 };
+
+/// Before that, larger pieces are written as sums of products, which helps control logic most. More rounds
+/// of both save up to one percent more, but make some multipliers a level deeper and take twice as long.
+const SUM_LIMITS: RewriteLimits = RewriteLimits { leaves: 4, cuts: 0, cone: 8 };
 
 /// What to build a design from.
 #[derive(Clone, Copy, Debug)]
@@ -220,6 +224,13 @@ impl Stage {
     }
 }
 
+/// Makes the logic smaller without making it deeper.
+fn optimize(network: &Network) -> Network {
+    let network = balance(&remove_registers(network));
+    let network = balance(&rewrite(&network, SUM_LIMITS));
+    balance(&rewrite(&network, REWRITE_LIMITS))
+}
+
 /// Optimizes a design and maps it. `done` is called after each step.
 ///
 /// # Errors
@@ -265,8 +276,7 @@ pub fn synthesize(
         Some(settings) => Some(merge_equal(&mut network, settings, done)?),
         None => None,
     };
-    let network = balance(&remove_registers(&network));
-    let network = balance(&rewrite(&network, REWRITE_LIMITS));
+    let network = optimize(&network);
     done(Stage::Optimize);
     let mut netlist = match target {
         Target::Luts(size) => map_luts(&network, size, MAX_CUTS),
