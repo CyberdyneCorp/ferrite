@@ -30,3 +30,10 @@ Both mappers SHALL use the same cut enumeration.
 #### Scenario: Same cuts
 - **WHEN** both mappers run on one AIG with the same cut limits
 - **THEN** they SHALL choose from identical cut sets
+
+### Requirement: Cell netlists have a bounded depth
+The cell mapper SHALL reduce area only as far as the result stays within 10 % of the depth, in cells, that it reaches when it maps for depth.
+
+#### Scenario: Multiplier
+- **WHEN** a multiplier is mapped to cells
+- **THEN** its depth SHALL be at most 1.1 times that of the mapping for depth

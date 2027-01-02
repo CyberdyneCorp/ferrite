@@ -1,4 +1,4 @@
-//! Covers logic with the gates of a library, for small area.
+//! Covers logic with the gates of a library, for small area at a depth close to the least.
 //!
 //! Each node can be built in two phases, itself and its inverse. A match of a cut with a gate asks
 //! for some leaves inverted, and an inverter turns one phase into the other.
@@ -18,6 +18,10 @@ use ferrite_cut::{Cut, CutSet};
 
 const FLOW_ROUNDS: usize = 3;
 const EXACT_ROUNDS: usize = 3;
+
+/// How much deeper than necessary a result may be to save area, in percent. The last levels cost the
+/// most: without tolerance, multipliers take 5 % more area for 2 levels less.
+const DEPTH_TOLERANCE: u32 = 10;
 
 /// Why a design cannot be built with a library.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,13 +80,17 @@ pub fn map_cells(
     let fanouts = count_fanouts(network);
     let cuts = CutSet::new(&network.aig, MAX_INPUTS, max_cuts, &fanouts);
     let mut mapper = Mapper::new(network, &cuts, &matcher, &flops, inverter_area as f32, &fanouts);
-    mapper.choose_by_flow()?;
+    mapper.choose_by_flow(true)?;
+    let fastest = mapper.sinks().into_iter().map(|lit| mapper.arrival[phase(lit)]).max();
+    let depth = fastest.unwrap_or(0) * (100 + DEPTH_TOLERANCE) / 100;
     for _ in 0..FLOW_ROUNDS {
         mapper.update_cover();
-        mapper.choose_by_flow()?;
+        mapper.update_required(depth);
+        mapper.choose_by_flow(false)?;
     }
     mapper.update_cover();
     for _ in 0..EXACT_ROUNDS {
+        mapper.update_required(depth);
         mapper.choose_exactly();
     }
     Ok(Writer::new(&mapper, library, inverter).write())
@@ -113,6 +121,8 @@ struct Mapper<'a> {
     choice: Vec<Choice>,
     flow: Vec<f32>,
     arrival: Vec<u32>,
+    /// When each phase must be ready, in gates from the inputs.
+    required: Vec<u32>,
     uses: Vec<u32>,
     expected: Vec<f32>,
 }
@@ -149,6 +159,7 @@ impl<'a> Mapper<'a> {
             choice: vec![Choice::Given; count],
             flow: vec![0.0; count],
             arrival: vec![0; count],
+            required: vec![u32::MAX; count],
             uses: vec![0; count],
             expected: (0..count).map(|at| fanouts[at / 2].max(1) as f32).collect(),
         };
@@ -202,7 +213,7 @@ impl<'a> Mapper<'a> {
         leaves(cut, found).map(|leaf| self.arrival[leaf]).max().unwrap_or(0) + 1
     }
 
-    fn choose_by_flow(&mut self) -> Result<(), MapError> {
+    fn choose_by_flow(&mut self, fastest: bool) -> Result<(), MapError> {
         for node in self.nodes() {
             let first = node as usize * 2;
             if self.copy_of(first).is_some() {
@@ -213,23 +224,30 @@ impl<'a> Mapper<'a> {
                 }
                 continue;
             }
+            let better = |at: usize, new: (f32, u32), old: (f32, u32)| {
+                if fastest {
+                    (new.1, new.0) < (old.1, old.0)
+                } else {
+                    new.1 <= self.required[at] && new < old
+                }
+            };
             let mut best = [(f32::INFINITY, u32::MAX, Choice::Given); 2];
             for (side, best) in best.iter_mut().enumerate() {
-                self.for_options(first + side, |choice, cut, found| {
+                let at = first + side;
+                self.for_options(at, |choice, cut, found| {
                     let inputs = leaves(cut, found).map(|leaf| self.flow[leaf]);
                     let flow = found.area + inputs.sum::<f32>();
-                    if flow <= best.0 {
-                        let arrival = self.arrival_of(cut, found);
-                        if (flow, arrival) < (best.0, best.1) {
-                            *best = (flow, arrival, choice);
-                        }
+                    let arrival = self.arrival_of(cut, found);
+                    if better(at, (flow, arrival), (best.0, best.1)) {
+                        *best = (flow, arrival, choice);
                     }
                 });
             }
             for side in [0, 1] {
                 let (flow, arrival, _) = best[1 - side];
-                if flow + self.inverter_area < best[side].0 {
-                    best[side] = (flow + self.inverter_area, arrival + 1, Choice::Inverter);
+                let inverted = (flow + self.inverter_area, arrival.saturating_add(1));
+                if better(first + side, inverted, (best[side].0, best[side].1)) {
+                    best[side] = (inverted.0, inverted.1, Choice::Inverter);
                 }
             }
             if !best[0].0.is_finite() {
@@ -253,6 +271,27 @@ impl<'a> Mapper<'a> {
         }
         for (expected, &uses) in self.expected.iter_mut().zip(&self.uses) {
             *expected = ((2.0 * *expected + uses as f32) / 3.0).max(1.0);
+        }
+    }
+
+    /// Finds when each phase must be ready, so that the cover is at most `depth` gates deep.
+    fn update_required(&mut self, depth: u32) {
+        self.required.fill(u32::MAX);
+        for lit in self.sinks() {
+            self.required[phase(lit)] = depth;
+        }
+        for node in self.nodes().rev() {
+            for at in self.inverter_last(node).into_iter().rev() {
+                if self.uses[at] == 0 {
+                    continue;
+                }
+                let choice = self.choice[at];
+                let gates = u32::from(!matches!(choice, Choice::Copy(_)));
+                let before = self.required[at].saturating_sub(gates);
+                let mut required = std::mem::take(&mut self.required);
+                self.for_inputs(at, choice, |input| required[input] = required[input].min(before));
+                self.required = required;
+            }
         }
     }
 
@@ -321,31 +360,63 @@ impl<'a> Mapper<'a> {
         let mut stack = Vec::new();
         let mut options = Vec::new();
         for node in self.nodes() {
-            for at in [node as usize * 2, node as usize * 2 + 1] {
-                if self.uses[at] == 0 || matches!(self.choice[at], Choice::Copy(_)) {
-                    continue;
+            self.update_arrival(node);
+            for at in self.inverter_last(node) {
+                if self.uses[at] > 0 && !matches!(self.choice[at], Choice::Copy(_)) {
+                    self.choose_phase(at, &mut options, &mut stack);
                 }
-                let uses = std::mem::replace(&mut self.uses[at], 1);
-                self.release(at, &mut stack);
-                options.clear();
-                self.for_options(at, |choice, cut, found| {
-                    options.push((choice, self.arrival_of(cut, found)));
-                });
-                if self.choice[at ^ 1] != Choice::Inverter {
-                    options.push((Choice::Inverter, self.arrival[at ^ 1] + 1));
-                }
-                let mut best = (f32::INFINITY, u32::MAX, self.choice[at]);
-                for &(choice, arrival) in &options {
-                    let area = self.cost(at, choice, &mut stack);
-                    if (area, arrival) < (best.0, best.1) {
-                        best = (area, arrival, choice);
-                    }
-                }
-                (self.choice[at], self.arrival[at]) = (best.2, best.1);
-                self.occupy(at, &mut stack);
-                self.uses[at] = uses;
+            }
+            self.update_arrival(node);
+        }
+    }
+
+    /// The phases of a node. An inverter reads the other phase, and so comes after it.
+    fn inverter_last(&self, node: u32) -> [usize; 2] {
+        let first = node as usize * 2;
+        let inverter = usize::from(self.choice[first] == Choice::Inverter);
+        [first + inverter, first + 1 - inverter]
+    }
+
+    fn update_arrival(&mut self, node: u32) {
+        for at in self.inverter_last(node) {
+            self.arrival[at] = self.arrival_by(at, self.choice[at]);
+        }
+    }
+
+    /// Takes the choice for a phase in use that adds the least area and is ready in time.
+    fn choose_phase(&mut self, at: usize, options: &mut Vec<Choice>, stack: &mut Vec<usize>) {
+        let uses = std::mem::replace(&mut self.uses[at], 1);
+        self.release(at, stack);
+        options.clear();
+        self.for_options(at, |choice, _, _| options.push(choice));
+        if self.choice[at ^ 1] != Choice::Inverter {
+            options.push(Choice::Inverter);
+        }
+        let mut best = (f32::INFINITY, u32::MAX, self.choice[at]);
+        for &choice in options.iter() {
+            let arrival = self.arrival_by(at, choice);
+            if arrival > self.required[at] {
+                continue;
+            }
+            let area = self.cost(at, choice, stack);
+            if (area, arrival) < (best.0, best.1) {
+                best = (area, arrival, choice);
             }
         }
+        (self.choice[at], self.arrival[at]) = (best.2, best.1);
+        if best.2 == Choice::Inverter {
+            let before = self.required[at].saturating_sub(1);
+            self.required[at ^ 1] = self.required[at ^ 1].min(before);
+        }
+        self.occupy(at, stack);
+        self.uses[at] = uses;
+    }
+
+    /// When a phase is ready with a choice.
+    fn arrival_by(&self, at: usize, choice: Choice) -> u32 {
+        let mut latest = 0;
+        self.for_inputs(at, choice, |input| latest = latest.max(self.arrival[input]));
+        latest + u32::from(!matches!(choice, Choice::Given | Choice::Copy(_)))
     }
 }
 
