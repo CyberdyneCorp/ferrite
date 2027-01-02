@@ -22,6 +22,8 @@ pub struct Conditions {
     pub output_load: f32,
     /// The period of the clock that is enough, in nanoseconds. `None` for the shortest one.
     pub period: Option<f32>,
+    /// How many cells one signal may drive, at least 2. `None` if only the load counts. Clocks may drive any number.
+    pub max_readers: Option<usize>,
 }
 
 impl Conditions {
@@ -35,6 +37,10 @@ impl Conditions {
             Some((gate.area, fall.max(rise)))
         });
         let smallest = sizes.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        Self { output_load: 4.0 * smallest.map_or(0.0, |(_, load)| load), period: None }
+        Self {
+            output_load: 4.0 * smallest.map_or(0.0, |(_, load)| load),
+            period: None,
+            max_readers: None,
+        }
     }
 }

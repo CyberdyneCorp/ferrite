@@ -53,3 +53,10 @@ When the user gives a period, the system SHALL choose the smallest area among th
 #### Scenario: Slow clock
 - **WHEN** the period is much longer than the longest path
 - **THEN** no cell SHALL become stronger than its load needs
+
+### Requirement: Shallow trees of buffers
+New buffers SHALL get buffers themselves only after all other readers of the signal are grouped. With a limit of readers, no signal SHALL drive more cells than that, except clocks.
+
+#### Scenario: Many readers
+- **WHEN** one signal drives 500 cells and the limit is 5
+- **THEN** no signal SHALL drive more than 5 cells, and no output SHALL have more than 4 buffers before it

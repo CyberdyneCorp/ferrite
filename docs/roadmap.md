@@ -28,8 +28,8 @@ someone who has one.
 M4 has started: Ferrite finds the longest path through library cells and agrees with OpenSTA. It
 adds buffers and chooses strengths, which halves the clock period on two of three designs compared with Yosys, in less
 area. LibreLane
-accepts the netlist of PicoRV32 and finishes its layout without errors. Shallower trees of buffers, gates chosen for speed
-and clock gates are next.
+accepts the netlist of PicoRV32 and finishes its layout without errors. Finished
+layouts are smaller and faster than with Yosys. Gates chosen for speed and clock gates are next.
 
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 

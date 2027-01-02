@@ -18,17 +18,17 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Depth | 7 | 7 | equal |
 | PicoRV32, sky130 | Time | 0.143 s | 2.25 s | 16 times as fast |
 | | Memory | 23 MB | 63 MB | |
-| | Area | 76 762 µm² | 78 792 µm² | 2.6 % better |
-| | Cells | 6825 | 6066 | **13 % more** |
-| | Longest path | 3.00 ns | 5.74 ns | 48 % better |
+| | Area | 76 670 µm² | 78 792 µm² | 2.7 % better |
+| | Cells | 6826 | 6066 | **13 % more** |
+| | Longest path | 3.02 ns | 5.74 ns | 47 % better |
 | 16 multipliers of 32 bits, LUT4 | Time | 0.639 s | 5.09 s | 8 times as fast |
 | | Memory | 90 MB | 387 MB | |
 | | LUTs | 43 856 | 46 352 | 5.4 % better |
 | | Depth | 16 | 17 | better |
 | 16 multipliers of 32 bits, sky130 | Time | 1.55 s | 25.9 s | 17 times as fast |
 | | Memory | 134 MB | 779 MB | |
-| | Area | 570 888 µm² | 581 526 µm² | 1.8 % better |
-| | Longest path | 4.82 ns | 10.10 ns | 52 % better |
+| | Area | 567 344 µm² | 581 526 µm² | 2.4 % better |
+| | Longest path | 4.85 ns | 10.10 ns | 52 % better |
 | biRISC-V core, LUT4 | Time | 0.666 s | 19.2 s | 29 times as fast |
 | | Memory | 51 MB | 284 MB | |
 | | LUTs | 21 112 | 24 873 | 15.1 % better |
@@ -38,8 +38,8 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Depth | 23 | 38 | better |
 | biRISC-V core, sky130 | Time | 1.40 s | 51.6 s | 37 times as fast |
 | | Memory | 96 MB | 338 MB | |
-| | Area | 440 111 µm² | 457 972 µm² | 3.9 % better |
-| | Longest path | 10.45 ns | 15.52 ns | 33 % better |
+| | Area | 439 478 µm² | 457 972 µm² | 4.0 % better |
+| | Longest path | 11.18 ns | 15.52 ns | 28 % better |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
 runs on demand only, with `just biriscv`, and each tool ran once.
@@ -200,21 +200,24 @@ A GPU will pay off when later milestones simulate many times with one open devic
 ## Finished layouts
 
 `tools/librelane.py` takes PicoRV32 through LibreLane 3.1.1 to a sky130 layout, once from Ferrite's netlist and once
-with LibreLane's own synthesis by Yosys. Both layouts have no routing or design rule errors, and match their netlists. At
-20 ns:
+with LibreLane's own synthesis by Yosys. None of the layouts has routing or design rule errors, and all match their
+netlists. With a clock of 5 ns:
 
-| | Ferrite | Yosys |
-| --- | --- | --- |
-| Cells | 96 274 µm² | 103 081 µm² |
-| Wires | 390 mm | 399 mm |
-| Power | 11.9 mW | 11.8 mW |
-| Time to spare, slowest of nine corners | 0.78 ns | **-1.37 ns** |
-| Time to spare, typical corner | **7.65 ns** | 8.99 ns |
+| | Ferrite | Yosys | |
+| --- | --- | --- | --- |
+| Cells | 97 208 µm² | 103 149 µm² | 5.8 % better |
+| Wires | 372 mm | 400 mm | 6.8 % better |
+| Shortest period between registers | 4.47 ns | 5.96 ns | 25 % better |
+| Shortest period with inputs and outputs | 5.21 ns | 6.30 ns | 17 % better |
+| Power | 48.3 mW | 47.6 mW | 1.4 % worse |
 
-With a clock of 10 or 13 ns, both miss the slowest corner, Ferrite by 0.3 to 0.5 ns more, and Yosys is 0.2 to 0.9 ns
-better in the typical one. **The lead before placement does not last**: LibreLane adds buffers and changes strengths itself.
-It allows ten readers for each signal, and adds more buffers to Ferrite's trees, which are deep where the estimate saw
-time to spare. Ferrite's layout stays 6 to 7 % smaller.
+The periods are those of the typical corner, for which LibreLane optimizes. It stops as soon as the clock is met, so a
+slow clock says little about a netlist: in an earlier version, Yosys had up to 1.3 ns more to spare at 10 to 20 ns, and
+missed the clock at 5 ns by more. At 20 ns, that version finished without errors in all nine corners. At 5 ns, neither
+netlist meets the slowest corner.
+
+biRISC-V was only taken to the clock trees, for 12 ns. There the longest path between registers takes 11.2 ns with Ferrite and
+14.3 ns with Yosys, and the cells 527 064 and 564 848 µm².
 
 ## What this does not show
 

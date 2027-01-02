@@ -35,6 +35,9 @@ pub(crate) struct Job {
     /// Make a netlist for placement and routing: no output shares a wire, and cells give the constants.
     #[arg(long, requires = "liberty")]
     for_layout: bool,
+    /// Cells that one signal may drive, except a clock. Default: 10 with --for-layout, else any number.
+    #[arg(long, value_name = "N", requires = "liberty", value_parser = clap::value_parser!(u32).range(2..))]
+    max_fanout: Option<u32>,
     /// Define a macro.
     #[arg(short = 'D', value_name = "NAME[=VALUE]")]
     defines: Vec<String>,
@@ -163,6 +166,7 @@ impl Job {
             sweep: (!self.no_sweep).then_some(sweep),
             output_load: self.output_load,
             period: self.period,
+            max_fanout: self.max_fanout.map(|fanout| fanout as usize),
             for_layout: self.for_layout,
         };
         let result = synthesize(module, settings, &mut |stage| clock.lap(stage.name()));

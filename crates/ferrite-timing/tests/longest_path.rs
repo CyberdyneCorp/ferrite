@@ -91,7 +91,8 @@ fn netlist(cells: Vec<Cell>, wires: u32) -> Netlist {
 }
 
 fn report(netlist: &Netlist, output_load: f32) -> Report {
-    analyze(netlist, &library(), Conditions { output_load, period: None }).unwrap()
+    analyze(netlist, &library(), Conditions { output_load, period: None, max_readers: None })
+        .unwrap()
 }
 
 fn assert_close(a: f32, b: f32) {
@@ -137,7 +138,7 @@ fn registers_start_and_end_paths() {
 #[test]
 fn nothing_is_reported_without_data_or_with_a_loop() {
     let unknown = netlist(vec![cell("other", &[("A", 0)], ("Y", 1))], 2);
-    let conditions = Conditions { output_load: 0.0, period: None };
+    let conditions = Conditions { output_load: 0.0, period: None, max_readers: None };
     assert_eq!(analyze(&unknown, &library(), conditions), None);
     let circle = netlist(vec![inverter(1, 2), inverter(2, 1)], 3);
     assert_eq!(analyze(&circle, &library(), conditions), None);
