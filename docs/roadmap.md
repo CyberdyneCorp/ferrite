@@ -20,6 +20,9 @@ M2 is done: PicoRV32, a bank of multipliers and the biRISC-V core need less area
 equal or lower depth, for all targets in [performance.md](performance.md). Refactoring, resubstitution and choices
 were not needed for that, and move to M7.
 
+M3 has started: nextpnr places and routes PicoRV32 on an iCE40 from Ferrite's LUTs and flip-flops. Carry
+chains, block RAM and DSPs are next. The run on a board needs someone with a board.
+
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
 T1 is done. Starting runs when a file changes, and browsing the netlist, may follow. The libraries stay

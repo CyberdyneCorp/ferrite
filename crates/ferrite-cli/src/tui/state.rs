@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use ferrite_synth::count_cells;
 
-use crate::job::{Event, Job, Outcome, Target, write_netlist};
+use crate::job::{Event, Fpga, Job, Outcome, Target, write_netlist};
 
 /// What a key asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +70,8 @@ const PAGE: usize = 10;
 impl State {
     pub(super) fn new(job: Job, output: Option<PathBuf>) -> Self {
         let cells = job.liberty.is_some().then_some(Target::Cells);
-        let targets = cells.into_iter().chain([4, 6, 5, 3].map(Target::Luts)).collect();
+        let targets = cells.into_iter().chain([4, 6, 5, 3].map(Target::Luts));
+        let targets = targets.chain([Target::Fpga(Fpga::Ice40)]).collect();
         Self {
             job,
             output,
@@ -170,7 +171,10 @@ impl State {
         let netlist = &outcome.result.netlist;
         let mut cells: Vec<_> = count_cells(netlist).into_iter().collect();
         cells.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let luts = cells.iter().find(|(kind, _)| kind == "LUT").map_or(0, |(_, count)| *count);
+        let luts = cells
+            .iter()
+            .find(|(kind, _)| kind == "LUT" || kind == "SB_LUT4")
+            .map_or(0, |(_, count)| *count);
         let size = if target == Target::Cells { netlist.area } else { luts as f64 };
         let before = self.runs.iter().rev().find(|run| run.target == target && run.size > 0.0);
         self.runs.push(Run {

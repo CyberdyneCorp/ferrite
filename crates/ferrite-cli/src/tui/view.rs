@@ -3,7 +3,7 @@
 use termite::{Color, Node, RichText, TextOverflow, TextSpan, TextStyle};
 
 use super::state::{Run, State};
-use crate::job::Target;
+use crate::job::{Fpga, Target};
 
 pub(super) const STYLE: &str = "
     #app { padding: 0 1; }
@@ -107,6 +107,7 @@ fn keys() -> Text {
 fn name(target: Target) -> String {
     match target {
         Target::Luts(size) => format!("LUT{size}"),
+        Target::Fpga(Fpga::Ice40) => "iCE40".into(),
         Target::Cells => "cells".into(),
     }
 }
@@ -159,7 +160,7 @@ fn steps(state: &State) -> Node {
 
 fn size(run: &Run) -> String {
     match run.target {
-        Target::Luts(_) => format!("{:.0} LUTs", run.size),
+        Target::Luts(_) | Target::Fpga(_) => format!("{:.0} LUTs", run.size),
         Target::Cells => format!("{:.1} area", run.size),
     }
 }

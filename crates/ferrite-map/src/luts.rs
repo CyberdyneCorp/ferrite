@@ -3,6 +3,7 @@
 use ferrite_aig::{Aig, Lit, Network};
 use ferrite_ir::Direction;
 
+use crate::ice40;
 use crate::netlist::{Cell, CellKind, Control, Net, Netlist, NetlistPort};
 use ferrite_cut::{Cut, CutSet};
 
@@ -13,6 +14,18 @@ const EXACT_ROUNDS: usize = 3;
 /// Maps a design to LUTs of up to `inputs` inputs, from 2 to 6, and flip-flops.
 #[must_use]
 pub fn map_luts(network: &Network, inputs: usize, max_cuts: usize) -> Netlist {
+    map(network, inputs, max_cuts, false)
+}
+
+/// Maps a design to the cells of iCE40 FPGAs, after [`adapt_to_ice40`](crate::adapt_to_ice40).
+#[must_use]
+pub fn map_ice40(network: &Network, max_cuts: usize) -> Netlist {
+    let mut netlist = map(network, 4, max_cuts, true);
+    ice40::name_cells(&mut netlist);
+    netlist
+}
+
+fn map(network: &Network, inputs: usize, max_cuts: usize, active_high: bool) -> Netlist {
     let fanouts = count_fanouts(network);
     let cuts = CutSet::new(&network.aig, inputs, max_cuts, &fanouts);
     let mut mapper = Mapper::new(network, &cuts, &fanouts);
@@ -26,7 +39,7 @@ pub fn map_luts(network: &Network, inputs: usize, max_cuts: usize) -> Netlist {
         mapper.choose_exactly();
         mapper.update_cover();
     }
-    Writer::new(network, &mapper).write()
+    Writer::new(network, &mapper, active_high).write()
 }
 
 /// Number of uses of each node.
@@ -194,15 +207,17 @@ struct Writer<'a> {
     mapper: &'a Mapper<'a>,
     /// The wire of each node, and of its inverse.
     nets: Vec<[Option<Net>; 2]>,
+    /// Whether enables and resets of flip-flops must act while they are high.
+    active_high: bool,
     out: Netlist,
 }
 
 impl<'a> Writer<'a> {
-    fn new(network: &'a Network, mapper: &'a Mapper<'a>) -> Self {
+    fn new(network: &'a Network, mapper: &'a Mapper<'a>, active_high: bool) -> Self {
         let mut nets = vec![[None; 2]; network.aig.len()];
         nets[0] = [Some(Net::Constant(false)), Some(Net::Constant(true))];
         let out = Netlist { name: network.name.clone(), ..Netlist::default() };
-        Self { network, mapper, nets, out }
+        Self { network, mapper, nets, active_high, out }
     }
 
     fn write(mut self) -> Netlist {
@@ -233,9 +248,10 @@ impl<'a> Writer<'a> {
             wanted[lit.node() as usize][usize::from(lit.inverted())] = true;
         }
         for flop in &self.network.flops {
-            // Flip-flops take both polarities of these.
-            for lit in flop.inputs().filter(|&lit| lit != flop.data) {
-                wanted[lit.node() as usize][0] = true;
+            // Flip-flops take both edges of the clock, and may take both polarities of the others.
+            wanted[flop.clock.node() as usize][0] = true;
+            for lit in flop.controls() {
+                wanted[lit.node() as usize][usize::from(lit.inverted() && self.active_high)] = true;
             }
         }
         for node in self.mapper.nodes() {
@@ -290,7 +306,7 @@ impl<'a> Writer<'a> {
     }
 
     fn control(&self, lit: Lit) -> Control {
-        if lit.node() == 0 {
+        if lit.node() == 0 || self.active_high {
             return Control { net: self.net(lit), high: true };
         }
         Control { net: self.net(lit.positive()), high: !lit.inverted() }
@@ -298,8 +314,10 @@ impl<'a> Writer<'a> {
 
     fn add_flops(&mut self) {
         for flop in &self.network.flops {
-            let mut clock = self.control(flop.clock);
-            clock.high ^= flop.falling;
+            let clock = Control {
+                net: self.net(flop.clock.positive()),
+                high: flop.clock.inverted() == flop.falling,
+            };
             let output = self.net(flop.output);
             let kind = CellKind::Flop {
                 clock,
