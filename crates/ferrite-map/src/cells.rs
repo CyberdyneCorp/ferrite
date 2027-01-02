@@ -547,9 +547,11 @@ impl<'a> Writer<'a> {
             }
             let output = net(flop.output.flip(chosen.inverted));
             // The name belongs to the value itself, which may have no wire.
-            if !chosen.inverted || self.mapper.uses[phase(flop.output)] > 0 {
-                self.out.names.push((flop.name.clone(), net(flop.output)));
-            }
+            self.out.names.push(if !chosen.inverted || self.mapper.uses[phase(flop.output)] > 0 {
+                (flop.name.clone(), net(flop.output))
+            } else {
+                (format!("{}$inverse", flop.name), output)
+            });
             let kind = CellKind::Library {
                 cell: cell.name.as_str().into(),
                 inputs,

@@ -65,3 +65,23 @@ fn a_library_without_such_cells_is_an_error() {
     let buffer = &LAYOUT[..LAYOUT.find("cell (tie)").unwrap()];
     assert!(message(&format!("{GATES}{buffer}")).contains("no cell for constants"));
 }
+
+/// Regression: a register had no name if only its inverse had a wire.
+#[test]
+fn registers_that_exist_only_inverted_have_a_name() {
+    let cells = r#"
+      cell (inv) { area : 1; pin (A) { direction : input; } pin (Y) { direction : output; function : "!A"; } }
+      cell (nand2) { area : 2; pin (A) { direction : input; } pin (B) { direction : input; }
+        pin (Y) { direction : output; function : "!(A & B)"; } }
+      cell (dffr) { area : 5; ff (IQ, IQN) { clocked_on : "C"; next_state : "D"; clear : "!R"; }
+        pin (C) { direction : input; } pin (D) { direction : input; } pin (R) { direction : input; }
+        pin (Q) { direction : output; function : "IQ"; } }"#;
+    let library = Library::parse(&format!("library (test) {{ {cells} }}"), &|_| false).unwrap();
+    let source = "module top(input c, r, d, output q); reg held; assign q = ~held;
+        always @(posedge c or negedge r) if (!r) held <= 1; else held <= d; endmodule";
+    let options = Options { top: None, defines: &[], include: &|_| None };
+    let module = compile(vec![("top.v".to_owned(), source.to_owned())], &options).module.unwrap();
+    let result = synthesize(module, Settings::new(Target::Cells(&library)), &mut |_| {}).unwrap();
+    let names = &result.netlist.names;
+    assert!(names.iter().any(|(name, _)| name == "held$inverse"), "{names:?}");
+}

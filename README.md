@@ -17,7 +17,7 @@ target/release/ferrite tui cpu.v --top cpu      # run, compare and run again in 
 ```
 
 - [User guide](docs/user-guide.md): options, supported Verilog, differences from Yosys
-- [Roadmap](docs/roadmap.md): WebGPU, better quality, FPGA families, SystemVerilog, VHDL
+- [Roadmap](docs/roadmap.md): WebGPU, better quality, FPGA families, VHDL
 - [Specifications](openspec/specs), and the [changes](openspec/changes/archive) that led to them with their designs
 
 To work on Ferrite, run `just ci`. It needs Yosys, ABC, Icarus Verilog and OpenSpec.

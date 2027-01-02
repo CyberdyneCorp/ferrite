@@ -40,9 +40,23 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Memory | 96 MB | 338 MB | |
 | | Area | 442 039 µm² | 457 972 µm² | 3.5 % better |
 | | Longest path | 9.46 ns | 15.52 ns | 39 % better |
+| Ibex core, LUT4 | Time | 0.209 s | 8.23 s | 39 times as fast |
+| | Memory | 25 MB | 111 MB | |
+| | LUTs | 6098 | 5556 | **9.8 % worse** |
+| | Depth | 28 | 27 | **worse** |
+| Ibex core, LUT6 | Time | 0.270 s | 9.69 s | 36 times as fast |
+| | LUTs | 4066 | 4047 | **0.5 % worse** |
+| | Depth | 20 | 18 | **worse** |
+| Ibex core, sky130 | Time | 0.433 s | 6.89 s | 16 times as fast |
+| | Memory | 36 MB | 91 MB | |
+| | Area | 89 007 µm² | 83 352 µm² | **6.8 % worse** |
+| | Longest path | 7.77 ns | 13.25 ns | 41 % better |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
 runs on demand only, with `just biriscv`, and each tool ran once.
+
+Ibex is written in SystemVerilog and is read from its original source, by Yosys 0.72 with `read_slang`. It is the only design here that
+becomes larger than with Yosys. `just ibex` repeats this.
 
 For sky130, both tools add buffers and choose strengths for speed; Yosys does so with `abc -constr`. OpenSTA measures the
 longest paths of both netlists. Yosys hands ABC only the logic between the registers, so ABC does not know what the

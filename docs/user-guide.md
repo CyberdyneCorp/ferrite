@@ -186,12 +186,38 @@ Everything else is an error with its place in the source. Most likely to matter:
 
 - `inout` ports and values of `z`
 - arrays of instances or gates, and user-defined primitives
-- SystemVerilog and VHDL
+- VHDL
 - signals that need a latch, as they are usually mistakes
 - logic loops without a register
 
 Arrays become registers, except for those in the memory cells of [iCE40](#ice40-fpgas) and
 [ECP5 FPGAs](#ecp5-fpgas). Large memories are therefore expensive elsewhere. Only one `always` block may write an array, and `$readmemh` is not supported.
+
+## SystemVerilog
+
+Files with the ending `.sv` or `.svh` are read as SystemVerilog (IEEE 1800-2017), all others as Verilog-2005, where words such
+as `logic` are ordinary names. Both can be mixed in one design, and the order of the files does not matter.
+
+Supported, in addition to Verilog:
+
+- `logic`, `bit`, `int`, `byte` and the other integer types, `enum`, packed and unpacked `struct`, packed `union`, `typedef`
+- packages with `import` and `export package::name`, and items outside of modules
+- arrays with several dimensions, packed or not, as ports, parameters and values; patterns such as `'{a: 1, default: '0}`
+- `parameter type`, and connections with `.name` and `.*`
+- `always_comb`, `always_ff`, `unique`, `unique0`, `priority`, `case ... inside`, `foreach`, `do`, `break`, `continue`, `return`
+- casts, `inside`, `==?`, `->`, `<->`, `++`, `+=`, streams such as `{<<8{a}}`, `$bits`, `$size`, `$countones`, `$onehot`
+
+These are ignored: `assert`, `assume`, `cover`, `restrict`, `property`, `sequence`, `final`, `$info`, and `timeunit`.
+`$error` and `$fatal` outside of procedures stop the synthesis if they are reached, and `$warning` warns.
+
+These are errors so far: `interface`, `always_latch`, `class`, `program`, `bind`, `real`, functions in other languages, methods of
+enumerations, and default values of structure members.
+
+- `unique`, `unique0` and `priority` are promises, like `full_case` and `parallel_case`. If they do not hold, the
+  result is any value.
+- Registers of types such as `int` and `bit` start with 0 in a simulation, but have no defined value at power-on here.
+- Assigning a number to an enumeration without a cast is accepted.
+- An array at a port of the top module becomes one word, with its first element in the highest bits.
 
 ## Differences from Yosys
 
@@ -214,7 +240,8 @@ the program uses 256 MB, and a browser build should set one with
 ## Checking results
 
 `just equivalence` proves with Yosys and ABC that the netlists of all test designs match their
-source, and then that the proof fails for netlists with one wrong cell. To prove your own design:
+source, and then that the proof fails for netlists with one wrong cell. The SystemVerilog designs need a Yosys with `read_slang`, which the
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) has. To prove your own design:
 
 ```sh
 python3 tools/equiv.py cpu.v --lut 4 --fpga --liberty

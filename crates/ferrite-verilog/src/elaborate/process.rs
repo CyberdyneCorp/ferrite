@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 
 use super::access::{Place, Root};
 use super::mask::Mask;
+use super::types::Type;
 use super::{Drive, Elaborator, Result, ScopeId, VariableId, error};
 use crate::syntax::keyword as kw;
 use crate::syntax::tree::{Edge, Expr, ExprKind, Gate, Stmt, StmtKind};
@@ -74,7 +75,9 @@ impl<'a> Elaborator<'a> {
         if let Some(state) = found {
             return state.clone();
         }
-        let value = if self.variables[variable].temporary {
+        let value = if self.exits.contains(&Some(variable)) {
+            self.out.graph.number(1, 0)
+        } else if self.variables[variable].temporary {
             self.out.graph.unknown(self.variables[variable].total)
         } else {
             self.wire(variable)
@@ -97,7 +100,7 @@ impl<'a> Elaborator<'a> {
         f: &mut impl FnMut(&mut Self, Place, Value) -> Result<()>,
     ) -> Result<()> {
         let ExprKind::Concat(list) = &target.kind else {
-            let place = self.place(target, scope)?;
+            let place = self.any_place(target, scope)?;
             return f(self, place, value);
         };
         let mut lo = 0;
@@ -114,12 +117,44 @@ impl<'a> Elaborator<'a> {
         match &target.kind {
             ExprKind::Concat(_)
             | ExprKind::Name(_)
+            | ExprKind::Scoped(..)
             | ExprKind::Member(..)
             | ExprKind::Index(..)
             | ExprKind::Range(_)
             | ExprKind::Part { .. } => Ok(self.type_of(target, scope)?.0),
             _ => error(target.span, "this cannot be assigned"),
         }
+    }
+
+    /// Evaluates the right side of an assignment for its left side.
+    pub(super) fn for_target(
+        &mut self,
+        target: &Expr,
+        value: &Expr,
+        scope: ScopeId,
+    ) -> Result<Value> {
+        let width = self.target_width(target, scope)?;
+        if matches!(target.kind, ExprKind::Concat(_)) {
+            return self.sized(value, scope, width);
+        }
+        let data_type = self.place_type(target, scope)?;
+        self.typed(value, scope, &data_type)
+    }
+
+    /// Converts the value of a port for what it is connected to.
+    pub(super) fn convert_for(
+        &mut self,
+        target: &Expr,
+        value: Value,
+        from: &Type,
+        scope: ScopeId,
+    ) -> Result<Value> {
+        let width = self.target_width(target, scope)?;
+        if matches!(target.kind, ExprKind::Concat(_)) {
+            return Ok(self.out.graph.extend(value, width, from.signed));
+        }
+        let data_type = self.place_type(target, scope)?;
+        self.convert(value, from, &data_type, target.span)
     }
 
     /// An assignment in a procedure.
@@ -160,18 +195,15 @@ impl<'a> Elaborator<'a> {
         &mut self,
         target: &Expr,
         value: Value,
-        signed: bool,
         scope: ScopeId,
         span: Span,
     ) -> Result<()> {
-        let width = self.target_width(target, scope)?;
-        let value = self.out.graph.extend(value, width, signed);
         self.distribute(target, value, scope, &mut |this, place, value| {
             let Root::Variable(variable) = place.root else {
                 return error(place.span, "a constant cannot be driven");
             };
             let info = &this.variables[variable];
-            if info.variable {
+            if !info.net {
                 let message =
                     format!("`{}` is a variable, which only procedures assign", info.name);
                 return error(place.span, message);
@@ -202,9 +234,8 @@ impl<'a> Elaborator<'a> {
         scope: ScopeId,
         span: Span,
     ) -> Result<()> {
-        let width = self.target_width(target, scope)?;
-        let value = self.sized(value, scope, width)?;
-        self.drive_target(target, value, false, scope, span)
+        let value = self.for_target(target, value, scope)?;
+        self.drive_target(target, value, scope, span)
     }
 
     pub(super) fn gate(&mut self, gate: &Gate, scope: ScopeId, span: Span) -> Result<()> {
@@ -229,7 +260,8 @@ impl<'a> Elaborator<'a> {
             value = self.out.graph.not(value);
         }
         for output in outputs {
-            self.drive_target(output, value, false, scope, span)?;
+            let value = self.convert_for(output, value, &Type::word(1, false), scope)?;
+            self.drive_target(output, value, scope, span)?;
         }
         Ok(())
     }
@@ -443,7 +475,7 @@ fn reset_branches(body: &Stmt) -> Option<(&Expr, &Stmt, Option<&Stmt>)> {
             [only] => reset_branches(only),
             _ => None,
         },
-        StmtKind::If { condition, then, otherwise } => {
+        StmtKind::If { condition, then, otherwise, .. } => {
             Some((condition, then, otherwise.as_deref()))
         }
         _ => None,

@@ -1,10 +1,12 @@
-//! Evaluates expressions with the rules for width and sign of IEEE 1364-2005, clause 5.
+//! Evaluates expressions with the rules for width and sign of IEEE 1364-2005, clause 5, which IEEE
+//! 1800-2017 keeps.
 
 use ferrite_base::{Span, Symbol};
 use ferrite_ir::{Bits, Value};
 
+use super::branch::Pattern;
 use super::{Elaborator, MAX_BITS, Result, ScopeId, error};
-use crate::syntax::tree::{Binary, Expr, ExprKind, Unary};
+use crate::syntax::tree::{Binary, CaseKind, Expr, ExprKind, Unary};
 
 impl Elaborator<'_> {
     /// Width and sign of an expression on its own.
@@ -12,11 +14,29 @@ impl Elaborator<'_> {
         match &expr.kind {
             ExprKind::Number { bits, signed } => Ok((bits.width(), *signed)),
             ExprKind::Text(bytes) => Ok((bytes.len().max(1) as u32 * 8, false)),
+            // Its one bit fills the width of the surroundings.
+            ExprKind::Fill(_) => Ok((1, false)),
             ExprKind::Name(_)
+            | ExprKind::Scoped(..)
             | ExprKind::Member(..)
             | ExprKind::Index(..)
             | ExprKind::Range(_)
-            | ExprKind::Part { .. } => self.place_type(expr, scope),
+            | ExprKind::Part { .. } => {
+                let data_type = self.place_type(expr, scope)?;
+                Ok((data_type.width, data_type.signed))
+            }
+            ExprKind::Cast(parts) => self.cast_type(parts, scope),
+            ExprKind::Pattern(Some(name), _) => {
+                let data_type = self.pattern_type(name, scope)?;
+                Ok((data_type.width, data_type.signed))
+            }
+            ExprKind::Inside(..) => Ok((1, false)),
+            ExprKind::Reverse(_, list) => Ok((self.total_width(list, scope, expr.span)?, false)),
+            ExprKind::Type(_) => error(expr.span, "this is a type, not a value"),
+            ExprKind::Pattern(None, _) | ExprKind::RepeatPattern(..) => {
+                error(expr.span, "a pattern needs a type, as in `name'{...}`")
+            }
+            ExprKind::ValueRange(_) => error(expr.span, "a range cannot stand here"),
             ExprKind::Unary(Unary::Plus | Unary::Minus | Unary::Not, operand) => {
                 self.type_of(operand, scope)
             }
@@ -36,7 +56,10 @@ impl Elaborator<'_> {
                 let width = u64::from(self.total_width(list, scope, expr.span)?) * count;
                 Ok((self.checked_width(width, expr.span)?, false))
             }
-            ExprKind::Call(name, _) => self.result_type(*name, scope, expr.span),
+            ExprKind::Call(name, _) => {
+                let data_type = self.result_type(name, scope, expr.span)?;
+                Ok((data_type.width, data_type.signed))
+            }
             ExprKind::SystemCall(name, arguments) => {
                 self.system_type(*name, arguments, scope, expr.span)
             }
@@ -64,7 +87,7 @@ impl Elaborator<'_> {
         self.checked_width(width, span)
     }
 
-    fn repeat_count(&mut self, count: &Expr, scope: ScopeId) -> Result<u64> {
+    pub(super) fn repeat_count(&mut self, count: &Expr, scope: ScopeId) -> Result<u64> {
         match u64::try_from(self.integer(count, scope)?) {
             Ok(number) if number <= MAX_BITS => Ok(number),
             _ => error(count.span, "this cannot be repeated so many times"),
@@ -100,7 +123,10 @@ impl Elaborator<'_> {
 
     /// Refuses `z`, which would need a driver that can be switched off.
     fn check_z(&self, value: Value, expr: &Expr) -> Result<()> {
-        let leaf = matches!(expr.kind, ExprKind::Number { .. } | ExprKind::Name(_));
+        let leaf = matches!(
+            expr.kind,
+            ExprKind::Number { .. } | ExprKind::Fill(_) | ExprKind::Name(_) | ExprKind::Scoped(..)
+        );
         let has_z = |bits: &Bits| !bits.is_known() && (0..bits.width()).any(|at| bits.is_z(at));
         if leaf && !self.z_allowed && self.out.graph.constant_of(value).is_some_and(has_z) {
             return error(expr.span, "`z` is not supported, except in patterns of case statements");
@@ -137,7 +163,27 @@ impl Elaborator<'_> {
         let value = match &expr.kind {
             ExprKind::Number { bits, .. } => self.out.graph.constant(bits.clone()),
             ExprKind::Text(bytes) => self.text(bytes),
+            ExprKind::Fill(digit) => self.fill(*digit, width),
+            ExprKind::Cast(parts) => self.cast(parts, scope)?,
+            ExprKind::Pattern(Some(name), parts) => {
+                let data_type = self.pattern_type(name, scope)?;
+                self.pattern(parts, scope, &data_type, expr.span)?
+            }
+            ExprKind::Inside(value, list) => self.is_inside(value, list, scope)?,
+            ExprKind::Reverse(slice, list) => {
+                let slice = self.slice_width(slice.as_deref(), scope)?;
+                let value = self.concat(list, scope)?;
+                self.reverse(value, slice)
+            }
+            ExprKind::Type(_)
+            | ExprKind::Pattern(None, _)
+            | ExprKind::RepeatPattern(..)
+            | ExprKind::ValueRange(_) => {
+                self.type_of(expr, scope)?;
+                return error(expr.span, "this is not a value");
+            }
             ExprKind::Name(_)
+            | ExprKind::Scoped(..)
             | ExprKind::Member(..)
             | ExprKind::Index(..)
             | ExprKind::Range(_)
@@ -165,7 +211,7 @@ impl Elaborator<'_> {
                 self.out.graph.concat(&vec![part; count as usize])
             }
             ExprKind::Call(name, arguments) => {
-                self.call_function(*name, arguments, scope, expr.span)?
+                self.call_function(name, arguments, scope, expr.span)?
             }
             ExprKind::SystemCall(name, arguments) => {
                 self.system_call(*name, arguments, scope, expr.span)?
@@ -173,6 +219,22 @@ impl Elaborator<'_> {
         };
         self.check_z(value, expr)?;
         Ok(self.out.graph.extend(value, width, signed))
+    }
+
+    /// A word of equal bits.
+    fn fill(&mut self, digit: u8, width: u32) -> Value {
+        let bits = match digit {
+            b'0' => Bits::zero(width),
+            b'1' => Bits::ones(width),
+            _ => {
+                let mut bits = Bits::unknown(width);
+                if digit == b'z' {
+                    (0..width).for_each(|at| bits.set_z(at));
+                }
+                bits
+            }
+        };
+        self.out.graph.constant(bits)
     }
 
     fn text(&mut self, bytes: &[u8]) -> Value {
@@ -332,11 +394,49 @@ impl Elaborator<'_> {
         }
     }
 
-    fn compare(&mut self, op: Binary, left: &Expr, right: &Expr, scope: ScopeId) -> Result<Value> {
-        if matches!(op, Binary::LogicalAnd | Binary::LogicalOr) {
+    /// Whether a value equals one in which unknown bits of a constant match anything.
+    pub(super) fn matches(
+        &mut self,
+        value: &Expr,
+        pattern: &Expr,
+        scope: ScopeId,
+    ) -> Result<Value> {
+        let (width, signed) = self.common_type(value, pattern, scope)?;
+        let value = self.eval(value, scope, width, signed)?;
+        let pattern = self.with_z(|this| this.eval(pattern, scope, width, signed))?;
+        let bits = self.out.graph.constant_of(pattern).cloned();
+        Ok(match bits {
+            Some(bits) => self.match_constant(value, &Pattern::new(CaseKind::X, &bits)),
+            None => self.out.graph.equal(value, pattern),
+        })
+    }
+
+    pub(super) fn compare(
+        &mut self,
+        op: Binary,
+        left: &Expr,
+        right: &Expr,
+        scope: ScopeId,
+    ) -> Result<Value> {
+        if matches!(op, Binary::Matches | Binary::Differs) {
+            let hit = self.matches(left, right, scope)?;
+            return Ok(if op == Binary::Matches { hit } else { self.out.graph.not(hit) });
+        }
+        if matches!(
+            op,
+            Binary::LogicalAnd | Binary::LogicalOr | Binary::Implies | Binary::Equivalent
+        ) {
             let (a, b) = (self.condition(left, scope)?, self.condition(right, scope)?);
             let graph = &mut self.out.graph;
-            return Ok(if op == Binary::LogicalAnd { graph.and(a, b) } else { graph.or(a, b) });
+            return Ok(match op {
+                Binary::LogicalAnd => graph.and(a, b),
+                Binary::LogicalOr => graph.or(a, b),
+                Binary::Implies => {
+                    let not = graph.not(a);
+                    graph.or(not, b)
+                }
+                _ => graph.equal(a, b),
+            });
         }
         let (width, signed) = self.common_type(left, right, scope)?;
         let a = self.eval(left, scope, width, signed)?;
@@ -368,7 +468,11 @@ impl Elaborator<'_> {
         match (text.as_str(), arguments) {
             ("$signed", [argument]) => Ok((self.type_of(argument, scope)?.0, true)),
             ("$unsigned", [argument]) => Ok((self.type_of(argument, scope)?.0, false)),
-            ("$clog2", [_]) => Ok((32, true)),
+            (
+                "$clog2" | "$countones" | "$bits" | "$size" | "$left" | "$right" | "$low" | "$high",
+                [_],
+            ) => Ok((32, true)),
+            ("$onehot" | "$onehot0", [_]) => Ok((1, false)),
             _ => error(span, format!("`{text}` is not supported here for synthesis")),
         }
     }
@@ -381,8 +485,18 @@ impl Elaborator<'_> {
         span: Span,
     ) -> Result<Value> {
         self.system_type(name, arguments, scope, span)?;
-        if self.names.name(name) != "$clog2" {
-            return Ok(self.free(&arguments[0], scope)?.0);
+        let text = self.names.name(name).to_owned();
+        if matches!(text.as_str(), "$bits" | "$size" | "$left" | "$right" | "$low" | "$high") {
+            return self.type_query(&text, &arguments[0], scope);
+        }
+        if text != "$clog2" {
+            let (value, _) = self.free(&arguments[0], scope)?;
+            return Ok(match text.as_str() {
+                "$countones" => self.count_ones(value),
+                "$onehot" => self.is_one_hot(value, false),
+                "$onehot0" => self.is_one_hot(value, true),
+                _ => value,
+            });
         }
         let (bits, _) = self.constant(&arguments[0], scope)?;
         if !bits.is_known() {
