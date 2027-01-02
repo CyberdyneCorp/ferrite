@@ -20,6 +20,7 @@ import functools
 import json
 import os
 import pathlib
+import random
 import re
 import subprocess
 import sys
@@ -64,6 +65,19 @@ class Aig:
     def either(self, a, b):
         return self.both(a ^ 1, b ^ 1) ^ 1
 
+    def simulate(self, words, everything):
+        """Returns a function for the values of literals, each a number with one bit for a pattern."""
+        inputs = [0] + [words[name] for name in self.inputs]
+        gates = [0]
+
+        def value(lit):
+            word = inputs[lit >> 1] if lit >= 0 else gates[-(lit & ~1) // 2]
+            return word ^ everything if lit & 1 else word
+
+        for a, b in self.ands:
+            gates.append(value(a) & value(b))
+        return value
+
     def write(self, path, outputs):
         count = len(self.inputs)
 
@@ -90,6 +104,10 @@ class Aig:
                 left = 2 * (count + at + 1)
                 a, b = sorted((number(a), number(b)), reverse=True)
                 file.write(delta(left - a) + delta(a - b))
+
+
+class Constant(int):
+    """Names the claim that a removed register, given by its bit, stays constant."""
 
 
 class Design:
@@ -139,6 +157,16 @@ class Design:
             # All names of one register share the input of the first.
             self.bits[state] = (None, names, flip)
         return found
+
+    def initial(self, bit):
+        """The value of a register at power-on, or None."""
+        for net in self.module["netnames"].values():
+            values = net.get("attributes", {}).get("init")
+            if values and bit in net["bits"]:
+                value = values[::-1][net["bits"].index(bit):][:1]
+                if value in ("0", "1"):
+                    return int(value)
+        return None
 
     def value(self, bit):
         """Value and unknown flag of a bit."""
@@ -198,8 +226,49 @@ def flip_lit(pair, flip):
     return pair[0] ^ flip, pair[1]
 
 
-def pair_up(gold, gate, aig):
-    """Everything that must be equal, as name, bit of the source and bit of the netlist."""
+def constants_of(module, removed, free):
+    """The removed registers that seem to have one value always, and that value.
+
+    Simulation finds them, so the caller still has to prove that none ever leaves its value.
+    """
+    aig = Aig()
+    gold = Design(module, aig)
+    for _, pins in gold.flops:
+        gold.bits[pins["Q"]] = (aig.input(pins["Q"]), 0)
+    for _, bit in gold.port_bits("input"):
+        gold.bits[bit] = (aig.input(bit), 0)
+    data = {state: gold.value(pins["D"]) for state, (_, pins) in removed.items()}
+    guess, tried = {}, set()
+    for state, (kind, _) in removed.items():
+        if state in free:
+            continue
+        known = {gold.initial(state), int(kind[2]) if kind[1] else None} - {None}
+        if len(known) < 2:
+            guess[state] = min(known, default=0)
+            tried |= {state} if known else set()
+    numbers = random.Random(1)
+    everything = (1 << 4096) - 1
+    while True:
+        words = {name: numbers.getrandbits(4096) for name in aig.inputs}
+        words.update({state: everything * value for state, value in guess.items()})
+        value = aig.simulate(words, everything)
+        wrong = [state for state, constant in guess.items()
+                 if (value(data[state][0]) ^ everything * constant) & ~value(data[state][1])]
+        if not wrong:
+            return guess
+        for state in wrong:
+            if state in tried:
+                del guess[state]
+            else:
+                tried.add(state)
+                guess[state] = 1
+
+
+def pair_up(gold, gate, aig, free):
+    """Everything that must be equal, as name, bit of the source and bit of the netlist.
+
+    Registers in `free` are known not to be constant.
+    """
     gold_flops = gold.find_registers(None)
     gate_flops = gate.find_registers(set(gold_flops))
     shared = {name for name in gate_flops if name in gold_flops}
@@ -209,10 +278,16 @@ def pair_up(gold, gate, aig):
                 names = sorted(name for name in entry[1] if name in shared)
                 if not names and design is gate:
                     raise Mismatch(f"the source has no register {entry[1]}")
-                # Registers that the netlist lacks must not matter. As free inputs, they make the
-                # proof fail if they do.
-                name = "register " + names[0] if names else "removed " + entry[1][0]
-                design.bits[state] = (aig.input(name) ^ entry[2], 0)
+                if names:
+                    design.bits[state] = (aig.input("register " + names[0]) ^ entry[2], 0)
+    # Registers that the netlist lacks must be constant or not matter. If none leaves its value while
+    # all have theirs, then none ever does. The others are free inputs, so the proof fails if they
+    # matter.
+    removed = {pins["Q"]: (kind, pins) for kind, pins in gold.flops if len(gold.bits[pins["Q"]]) == 3}
+    constants = constants_of(gold.module, removed, free) if removed else {}
+    for state in removed:
+        name = "removed " + gold.names[state][0]
+        gold.bits[state] = (constants[state] if state in constants else aig.input(name), 0)
     for design in (gold, gate):
         for name, bit in design.port_bits("input"):
             design.bits[bit] = (aig.input("port " + name), 0)
@@ -235,6 +310,9 @@ def pair_up(gold, gate, aig):
                           flip_lit(gate.value(b["R"]), kind_b[1] == "N")))
             if int(kind_a[2]) ^ flip_a != int(kind_b[2]) ^ flip_b:
                 raise Mismatch(f"the reset value of {name} differs")
+    for state, value in constants.items():
+        # The name is the bit here, so that the register can be found again.
+        pairs.append((Constant(state), gold.value(removed[state][1]["D"]), (value, 0)))
     return pairs, len(shared)
 
 
@@ -354,9 +432,21 @@ def prove(design, includes, top, netlist, liberty, folder, promised, timeout):
         mapped = pool.submit(to_gates, f"{library}{reader} {netlist}", top,
                              folder / "gate.json", timeout, "check -assert; ")
         source, mapped = source.result(), mapped.result()
+    free = set()
+    while True:
+        equal, wrong, detail = compare(source, mapped, folder, promised, free, timeout)
+        # A register that leaves its value is no constant, but may still not matter.
+        changing = {name for name in wrong if isinstance(name, Constant)}
+        if equal is not False or not changing:
+            return equal, detail
+        free |= changing
+
+
+def compare(source, mapped, folder, promised, free, timeout):
+    """Returns whether the designs are equal, what differs, and a text about it."""
     aig = Aig()
     gold, gate = Design(source, aig), Design(mapped, aig)
-    pairs, registers = pair_up(gold, gate, aig)
+    pairs, registers = pair_up(gold, gate, aig, free)
     holds = promises_hold(gold, aig) if promised else 1
     known = [(a[0], b[0], aig.both(a[1] ^ 1, holds)) for _, a, b in pairs]
     aig_files = folder / "gold.aig", folder / "gate.aig"
@@ -369,12 +459,13 @@ def prove(design, includes, top, netlist, liberty, folder, promised, timeout):
     answer = run(["yosys-abc", "-c", command], timeout + 10)
     detail = f"{len(pairs)} points, {registers} register bits"
     if "Networks are equivalent" in answer:
-        return True, detail
+        return True, [], detail
     wrong = [pairs[int(at) % len(pairs)][0] for at in re.findall(r"\bpo0*(\d+)", answer)]
-    wrong = list(dict.fromkeys(wrong))[:8]
+    wrong = list(dict.fromkeys(wrong))
     if "NOT EQUIVALENT" in answer:
-        return False, f"different: {', '.join(wrong) or answer.strip()[-500:]} ({detail})"
-    return None, "undecided: " + answer.strip()[-200:]
+        shown = ", ".join(map(str, wrong[:8])) or answer.strip()[-500:]
+        return False, wrong, f"different: {shown} ({detail})"
+    return None, [], "undecided: " + answer.strip()[-200:]
 
 
 def top_of(path):

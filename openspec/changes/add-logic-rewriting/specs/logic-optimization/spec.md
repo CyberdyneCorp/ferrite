@@ -1,0 +1,33 @@
+## ADDED Requirements
+
+### Requirement: Registers with one value are removed
+Synthesis SHALL replace a register by a constant if its value at power-on, its resets and its data can only give one value.
+
+#### Scenario: Registers that depend on each other
+- **WHEN** two registers start at 0 and each only loads the value of the other
+- **THEN** both SHALL become the constant 0
+
+#### Scenario: A register that changes once
+- **WHEN** a register is 0 at power-on and loads 1
+- **THEN** it SHALL stay a register
+
+### Requirement: Registers without effect are removed
+Synthesis SHALL remove registers that no output depends on.
+
+#### Scenario: A counter that nothing reads
+- **WHEN** only the counter itself reads its value
+- **THEN** the netlist SHALL NOT contain the counter
+
+### Requirement: Rewriting never makes logic worse
+Rewriting SHALL keep the function of all outputs, and SHALL NOT increase the number of gates or the depth of the logic before mapping.
+
+#### Scenario: Random logic
+- **WHEN** random logic is rewritten
+- **THEN** simulation SHALL give the same outputs, with at most as many gates and at most the same depth
+
+### Requirement: The time of rewriting is bounded for each gate
+The work for a gate SHALL NOT depend on the amount of logic below it.
+
+#### Scenario: Long chains
+- **WHEN** a chain of 60 000 gates is rewritten
+- **THEN** it SHALL finish within seconds

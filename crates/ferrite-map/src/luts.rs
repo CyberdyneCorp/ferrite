@@ -4,7 +4,7 @@ use ferrite_aig::{Aig, Lit, Network};
 use ferrite_ir::Direction;
 
 use crate::netlist::{Cell, CellKind, Control, Net, Netlist, NetlistPort};
-use crate::{Cut, CutSet};
+use ferrite_cut::{Cut, CutSet};
 
 /// Rounds that choose by shared area, and then by what each node really adds.
 const FLOW_ROUNDS: usize = 3;
@@ -279,7 +279,7 @@ impl<'a> Writer<'a> {
         for (at, &leaf) in cut.leaves().iter().enumerate() {
             let [plain, other] = self.nets[leaf as usize];
             if plain.is_none() && other.is_some() {
-                table = crate::truth::flip_input(table, at);
+                table = ferrite_cut::truth::flip_input(table, at);
             }
             inputs.push(plain.or(other).unwrap_or(Net::Constant(false)));
         }

@@ -10,11 +10,11 @@ use ferrite_aig::{Aig, Lit, Network};
 use ferrite_ir::Direction;
 use ferrite_liberty::Library;
 
-use crate::cuts::{Cut, CutSet};
 use crate::flops::{ChosenFlop, choose_flop};
 use crate::luts::count_fanouts;
 use crate::matching::{MAX_INPUTS, Match, Matcher};
 use crate::netlist::{Cell, CellKind, Net, Netlist, NetlistPort};
+use ferrite_cut::{Cut, CutSet};
 
 const FLOW_ROUNDS: usize = 3;
 const EXACT_ROUNDS: usize = 3;

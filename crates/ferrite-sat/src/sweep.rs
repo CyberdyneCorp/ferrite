@@ -59,20 +59,7 @@ pub fn sweep(network: &Network, signatures: &[Signature], limits: Limits) -> Swe
     let mut sweeper = Sweeper::new(&network.aig, signatures, limits);
     sweeper.run();
     let (map, prover) = (sweeper.map, sweeper.prover);
-    let translate = |lit: Lit| map[lit.node() as usize].flip(lit.inverted());
-    let mut out = Network {
-        name: network.name.clone(),
-        aig: prover.aig,
-        ports: network.ports.clone(),
-        flops: network.flops.clone(),
-    };
-    for bit in out.ports.iter_mut().flat_map(|port| &mut port.bits) {
-        *bit = translate(*bit);
-    }
-    for flop in &mut out.flops {
-        flop.output = translate(flop.output);
-        flop.map_inputs(translate);
-    }
+    let out = network.with_logic(prover.aig, &map);
     Swept {
         network: out,
         merged: sweeper.merged,

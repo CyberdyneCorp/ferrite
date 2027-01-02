@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ferrite-aig.workspace = true
+ferrite-cut.workspace = true
 ferrite-ir.workspace = true
 ferrite-liberty.workspace = true
 rustc-hash.workspace = true

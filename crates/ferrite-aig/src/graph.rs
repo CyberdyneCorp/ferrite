@@ -213,6 +213,24 @@ impl Aig {
         Lit::new(node)
     }
 
+    /// Forgets the gates that were added last, so that `len` nodes remain.
+    pub fn truncate(&mut self, len: usize) {
+        for node in (len.max(1) as u32..self.fanins.len() as u32).rev() {
+            let Some([a, b]) = self.fanins(node) else {
+                self.inputs.pop();
+                continue;
+            };
+            let mut slot = self.slot(a, b);
+            while self.table[slot] != node {
+                slot = (slot + 1) & (self.table.len() - 1);
+            }
+            // No other node was placed after this one, so none is found through its place.
+            self.table[slot] = 0;
+        }
+        self.fanins.truncate(len.max(1));
+        self.levels.truncate(len.max(1));
+    }
+
     fn grow(&mut self) {
         self.table = vec![0; self.table.len() * 2];
         for node in 1..self.fanins.len() as u32 {
@@ -314,6 +332,26 @@ mod tests {
         let only_a = aig.and(a, !b);
         assert_eq!(aig.and(a, !both), only_a);
         assert_eq!(aig.and_count(), 2);
+    }
+
+    #[test]
+    fn forgets_the_last_gates() {
+        let mut aig = Aig::default();
+        let inputs: Vec<Lit> = (0..60).map(|_| aig.add_input()).collect();
+        let kept: Vec<Lit> = inputs.windows(2).map(|pair| aig.and(pair[0], pair[1])).collect();
+        let len = aig.len();
+        for round in 1..4 {
+            for &a in &inputs {
+                for &b in &inputs {
+                    aig.and(a, b.flip(round % 2 == 1));
+                }
+            }
+            aig.truncate(len);
+            assert_eq!(aig.len(), len);
+            let again: Vec<Lit> = inputs.windows(2).map(|pair| aig.and(pair[0], pair[1])).collect();
+            assert_eq!(again, kept);
+            assert_eq!(aig.len(), len);
+        }
     }
 
     #[test]

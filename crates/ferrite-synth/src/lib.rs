@@ -31,10 +31,14 @@ pub use ferrite_verilog::{Compiled, Options, compile};
 use ferrite_aig::{LowerError, Network, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{MapError, adapt_flops, map_cells, map_luts};
+use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
 
 /// Cuts kept for each node. More take longer and rarely help.
 const MAX_CUTS: usize = 12;
+
+/// Larger pieces of logic take several times as long, and make PicoRV32 no smaller.
+const REWRITE_LIMITS: RewriteLimits = RewriteLimits { leaves: 4, cuts: 8 };
 
 /// What to build a design from.
 #[derive(Clone, Copy, Debug)]
@@ -190,7 +194,8 @@ pub fn synthesize(
         Some(settings) => Some(merge_equal(&mut network, settings, done)?),
         None => None,
     };
-    let network = balance(&network);
+    let network = balance(&remove_registers(&network));
+    let network = balance(&rewrite(&network, REWRITE_LIMITS));
     done(Stage::Optimize);
     let (netlist, lost_initial_values) = match target {
         Target::Luts(size) => (map_luts(&network, size, MAX_CUTS), 0),

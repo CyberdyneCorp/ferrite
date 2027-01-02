@@ -6,19 +6,24 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 
 | Design and target | | Ferrite | Yosys and ABC | |
 | --- | --- | --- | --- | --- |
-| PicoRV32, LUT4 | Time | 0.038 s | 1.38 s | 36 times as fast |
+| PicoRV32, LUT4 | Time | 0.047 s | 1.37 s | 29 times as fast |
 | | Memory | 17 MB | 55 MB | |
-| | LUTs | 3956 | 3904 | **1.3 % worse** |
+| | LUTs | 3811 | 3904 | 2.4 % better |
 | | Depth | 10 | 10 | equal |
-| PicoRV32, sky130 | Time | 0.093 s | 2.14 s | 23 times as fast |
+| PicoRV32, sky130 | Time | 0.100 s | 2.14 s | 21 times as fast |
 | | Memory | 19 MB | 62 MB | |
-| | Area | 86 651 µm² | 77 185 µm² | **12 % worse** |
-| 16 multipliers of 32 bits, LUT4 | Time | 0.395 s | 5.14 s | 13 times as fast |
-| | Memory | 79 MB | 387 MB | |
-| | LUTs | 43 952 | 46 352 | 5 % better |
+| | Area | 81 830 µm² | 77 185 µm² | **6.0 % worse** |
+| 16 multipliers of 32 bits, LUT4 | Time | 0.606 s | 5.18 s | 9 times as fast |
+| | Memory | 82 MB | 387 MB | |
+| | LUTs | 43 904 | 46 352 | 5 % better |
 | | Depth | 16 | 17 | better |
 
 The ratio of the times depends on the load of the machine, and varies by about a factor of two.
+
+## Registers and rewriting
+
+Removing registers with one value took PicoRV32 from 86 651 to 82 439 µm², and rewriting to 81 830 µm².
+Together they take about 10 ms there, and about 0.2 s for the 16 multipliers, which gain only 0.1 %.
 
 ## Merging equal logic
 
@@ -27,16 +32,16 @@ equal. On one core, the fastest of 15 runs each:
 
 | Design and target | Without | With | Size without | Size with |
 | --- | --- | --- | --- | --- |
-| PicoRV32, LUT4 | 32 ms | 56 ms | 5740 cells | 5683 cells |
-| PicoRV32, LUT6 | 48 ms | 72 ms | 3934 cells | 3905 cells |
-| PicoRV32, sky130 | 114 ms | 135 ms | 87 170 µm² | 86 651 µm² |
-| 16 multipliers, LUT4 | 370 ms | 570 ms | 44 976 cells | 44 976 cells |
+| PicoRV32, LUT4 | 45 ms | 69 ms | 5432 cells | 5421 cells |
+| PicoRV32, LUT6 | 59 ms | 83 ms | 3759 cells | 3755 cells |
+| PicoRV32, sky130 | 124 ms | 148 ms | 81 984 µm² | 81 830 µm² |
+| 16 multipliers, LUT4 | 670 ms | 873 ms | 44 928 cells | 44 928 cells |
 
-The gain is about 1 % on PicoRV32 and nothing on multipliers, whose proofs are too hard and end at
+The gain is only about 0.2 % on PicoRV32, as rewriting finds much of the same, and nothing on multipliers, whose proofs are too hard and end at
 their limit. `--no-sweep` saves the time. ABC gains as little from the same step alone.
 
-Results vary with the design. The divider among the test designs shrinks from 302 to 137 LUTs, and from
-depth 20 to 16. The multiplier grows from 163 to 169, but its depth falls from 6 to 5.
+Results vary with the design. The divider among the test designs shrinks from 248 to 134 LUTs, and from
+depth 20 to 16.
 
 The worst case known is thousands of address decoders, whose outputs random patterns almost never set:
 4000 of them (`tools/decoders.py shared 4000`) take 2 s instead of 0.7 s. The time grows in proportion to
@@ -70,8 +75,9 @@ A GPU will pay off when later milestones simulate many times with one open devic
 
 ## What this does not show
 
-- **Quality is not equal yet.** Ferrite does no rewriting of logic, which ABC spends much of its time
-  on. Closing the gap is milestone M2, and will cost some of the speed.
+- **Area in cells is not equal yet.** Ferrite rewrites small pieces of logic once, while ABC repeats
+  several kinds of restructuring. Closing the gap is the rest of milestone M2, and will cost some of the
+  speed.
 - Three cases from two designs are few, and neither design is large.
 - Delay in nanoseconds is not compared. Cells are chosen for area only, always in the smallest
   strength, and without regard to load.

@@ -21,6 +21,7 @@ ferrite-export.workspace = true
 ferrite-ir.workspace = true
 ferrite-liberty.workspace = true
 ferrite-map.workspace = true
+ferrite-opt.workspace = true
 ferrite-sat.workspace = true
 ferrite-sim.workspace = true
 ferrite-verilog.workspace = true
