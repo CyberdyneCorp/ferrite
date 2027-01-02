@@ -13,7 +13,7 @@ use crate::arithmetic::{Columns, Comparison, divide, less};
 use crate::choices::{Chains, Part, Step, choose};
 use crate::sums::{Choice, Sums, Term};
 use crate::words::{Reads, Shift, insert, select, shift};
-use crate::{Aig, Flop, Lit, Network, NetworkPort};
+use crate::{Adder, Aig, Flop, Lit, Network, NetworkPort};
 
 /// Why a module has no logic.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +50,8 @@ pub struct Style {
     pub reads: Reads,
     /// How many neighbouring bits, and then groups, each step of a comparison joins. At least 2.
     pub compare_group: usize,
+    /// The least number of bits for which an adder is a carry chain, or `None` for no carry chains.
+    pub shortest_chain: Option<usize>,
 }
 
 /// Builds the logic of a module.
@@ -190,7 +192,7 @@ impl<'a> Draft<'a> {
             Op::Add(..) | Op::Sub(..) | Op::Mul(..) => {
                 let mut columns = Columns::new(node.width as usize);
                 self.add_terms(&mut columns, &self.sums.terms(value));
-                columns.sum(&mut self.aig)
+                columns.sum(&mut self.aig, self.style.shortest_chain)
             }
             _ => self.arithmetic(node.op, node.width as usize),
         }
@@ -198,8 +200,8 @@ impl<'a> Draft<'a> {
 
     fn arithmetic(&mut self, op: Op, width: usize) -> Vec<Lit> {
         match op {
-            Op::Divide(a, b) => self.binary(a, b, divide).0,
-            Op::Remainder(a, b) => self.binary(a, b, divide).1,
+            Op::Divide(a, b) => self.divide(a, b).0,
+            Op::Remainder(a, b) => self.divide(a, b).1,
             Op::Less(a, b) => {
                 let group = self.style.compare_group;
                 let differences = self.compared.contains(&operands(self.graph(), a, b));
@@ -264,7 +266,12 @@ impl<'a> Draft<'a> {
         // A subtraction adds the inverse and 1.
         let one = self.aig.mux(select, Lit::constant(high_sign), Lit::constant(low_sign));
         columns.add_bit(&self.aig, 0, one, false);
-        columns.sum(&mut self.aig)
+        columns.sum(&mut self.aig, self.style.shortest_chain)
+    }
+
+    fn divide(&mut self, a: Value, b: Value) -> (Vec<Lit>, Vec<Lit>) {
+        let chain = self.style.shortest_chain;
+        self.binary(a, b, |aig, a, b| divide(aig, a, b, chain))
     }
 
     fn binary<T>(
@@ -402,7 +409,7 @@ const PENDING: Lit = Lit::UNKNOWN;
 /// Copies the draft from the outputs on.
 struct Resolver<'a> {
     draft: &'a Draft<'a>,
-    /// For each node of the draft its position in the list of inputs.
+    /// For each node of the draft its position in the list of inputs, without the outputs of adders.
     input_index: Vec<u32>,
     /// The new literal of each node of the draft.
     done: Vec<Option<Lit>>,
@@ -416,7 +423,8 @@ struct Resolver<'a> {
 impl<'a> Resolver<'a> {
     fn new(draft: &'a Draft<'a>) -> Self {
         let mut input_index = vec![0; draft.aig.len()];
-        for (index, &node) in draft.aig.inputs().iter().enumerate() {
+        let inputs = draft.aig.inputs().iter().filter(|&&node| draft.aig.adder_of(node).is_none());
+        for (index, &node) in inputs.enumerate() {
             input_index[node as usize] = index as u32;
         }
         let mut done = vec![None; draft.aig.len()];
@@ -527,6 +535,8 @@ impl<'a> Resolver<'a> {
                 (None, _) => return vec![a.node()],
                 (_, None) => return vec![b.node()],
             }
+        } else if let Some(adder) = draft.aig.adder_of(node) {
+            return self.add_adder(adder);
         } else {
             match draft.sources[self.input_index[node as usize] as usize] {
                 Source::Port { port, bit } => self.out.ports[port as usize].bits[bit as usize],
@@ -541,6 +551,22 @@ impl<'a> Resolver<'a> {
             }
         };
         self.done[node as usize] = Some(result);
+        Vec::new()
+    }
+
+    /// Adds an adder, or returns an input that it still needs.
+    fn add_adder(&mut self, adder: &Adder) -> Vec<u32> {
+        let mut inputs = [Lit::FALSE; 3];
+        for (input, lit) in inputs.iter_mut().zip(adder.inputs) {
+            match self.known(lit) {
+                Some(Lit::UNKNOWN) => {}
+                Some(lit) => *input = lit,
+                None => return vec![lit.node()],
+            }
+        }
+        let [sum, carry] = self.out.aig.add_adder(inputs);
+        self.done[adder.sum as usize] = Some(sum);
+        self.done[adder.carry() as usize] = Some(carry);
         Vec::new()
     }
 
@@ -566,7 +592,9 @@ impl<'a> Resolver<'a> {
         let start = stack.iter().position(|node| missing.contains(node)).unwrap_or(0);
         let mut names: Vec<String> = Vec::new();
         for &node in &stack[start..] {
-            if !self.pending[node as usize] || self.draft.aig.fanins(node).is_some() {
+            let is_source =
+                self.draft.aig.fanins(node).is_none() && self.draft.aig.adder_of(node).is_none();
+            if !self.pending[node as usize] || !is_source {
                 continue;
             }
             let source = self.draft.sources[self.input_index[node as usize] as usize];

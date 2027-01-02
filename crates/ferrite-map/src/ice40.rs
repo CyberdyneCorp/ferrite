@@ -34,17 +34,16 @@ fn invert_registers(network: &Network) -> Network {
         return network.clone();
     }
     let (mut aig, mut map) = (Aig::default(), vec![Lit::FALSE; old.len()]);
-    for &node in old.inputs() {
-        map[node as usize] = aig.add_input();
-    }
+    let mut inverted = vec![false; old.len()];
     for flop in network.flops.iter().filter(|flop| inverse(flop)) {
-        let place = &mut map[flop.output.node() as usize];
-        *place = !*place;
+        inverted[flop.output.node() as usize] = true;
     }
     for node in 1..old.len() as u32 {
         if let Some(fanins) = old.fanins(node) {
             let [a, b] = fanins.map(|lit| map[lit.node() as usize].flip(lit.inverted()));
             map[node as usize] = aig.and(a, b);
+        } else {
+            map[node as usize] = aig.copy_input(old, node, &map).flip(inverted[node as usize]);
         }
     }
     let mut network = network.with_logic(aig, &map);
@@ -89,6 +88,23 @@ fn lut(inputs: &[Net], table: u64, output: Net) -> Primitive {
         inputs: pins.into_iter().enumerate().map(|(at, pin)| (pin, vec![net(at)])).collect(),
         outputs: vec![("O", vec![output])],
     }
+}
+
+/// One bit of a carry chain. The LUT has the inputs on the pins for which nextpnr puts both cells in one
+/// place.
+pub(crate) fn adder(inputs: [Net; 3], sum: Option<Net>, carry: Option<Net>) -> Vec<Primitive> {
+    let [a, b, c] = inputs;
+    let sum = sum.map(|sum| {
+        // The first input is not in use.
+        lut(&[Net::Constant(false), a, b, c], 0xC33C, sum)
+    });
+    let carry = carry.map(|carry| Primitive {
+        kind: "SB_CARRY".into(),
+        parameters: Vec::new(),
+        inputs: vec![("I0", vec![a]), ("I1", vec![b]), ("CI", vec![c])],
+        outputs: vec![("CO", vec![carry])],
+    });
+    sum.into_iter().chain(carry).collect()
 }
 
 /// The name has a letter for the falling edge, the enable and the reset, in this order.

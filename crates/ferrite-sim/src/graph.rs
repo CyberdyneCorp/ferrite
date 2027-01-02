@@ -22,19 +22,22 @@ impl LevelGraph {
     /// Sorts a graph.
     #[must_use]
     pub fn new(aig: &Aig) -> Self {
-        let depth = (0..aig.len() as u32).map(|node| aig.level(node)).max().unwrap_or(0) as usize;
+        // Outputs of adders are inputs here, whatever their level is.
+        let level = |node: u32| aig.fanins(node).map_or(0, |_| aig.level(node));
+        let depth = (0..aig.len() as u32).map(level).max().unwrap_or(0) as usize;
         let mut ends = vec![0u32; depth + 2];
         for node in 0..aig.len() as u32 {
-            ends[aig.level(node) as usize + 1] += 1;
+            ends[level(node) as usize + 1] += 1;
         }
-        for level in 1..ends.len() {
-            ends[level] += ends[level - 1];
+        for at in 1..ends.len() {
+            ends[at] += ends[at - 1];
         }
-        let levels = (1..=depth).map(|level| ends[level]..ends[level + 1]).collect();
+        let levels = (1..=depth).map(|level| ends[level]..ends[level + 1]);
+        let levels = levels.filter(|places| !places.is_empty()).collect();
         let (mut next, mut places) = (ends, vec![0; aig.len()]);
         let mut fanins = vec![[0; 2]; aig.len()];
         for node in 0..aig.len() as u32 {
-            let place = &mut next[aig.level(node) as usize];
+            let place = &mut next[level(node) as usize];
             places[node as usize] = *place;
             if let Some(gate) = aig.fanins(node) {
                 let edge = |lit: Lit| places[lit.node() as usize] * 2 + u32::from(lit.inverted());

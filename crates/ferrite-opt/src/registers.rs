@@ -15,18 +15,13 @@ pub fn remove_registers(network: &Network) -> Network {
     let values = Search::new(network).run();
     let old = &network.aig;
     let (mut aig, mut map) = (Aig::default(), vec![Lit::FALSE; old.len()]);
-    for &node in old.inputs() {
-        map[node as usize] = aig.add_input();
-    }
-    for flop in &network.flops {
-        if let Some(value) = constant(values[flop.output.node() as usize]) {
-            map[flop.output.node() as usize] = Lit::constant(value);
-        }
-    }
     for node in 1..old.len() as u32 {
         if let Some(fanins) = old.fanins(node) {
             let [a, b] = fanins.map(|lit| map[lit.node() as usize].flip(lit.inverted()));
             map[node as usize] = aig.and(a, b);
+        } else {
+            let input = aig.copy_input(old, node, &map);
+            map[node as usize] = constant(values[node as usize]).map_or(input, Lit::constant);
         }
     }
     let mut out = network.with_logic(aig, &map);
@@ -166,6 +161,7 @@ fn drop_unused(network: &mut Network) {
         if let Some(number) = flops[node as usize] {
             stack.extend(network.flops[number].inputs());
         }
+        stack.extend(network.aig.adder_of(node).into_iter().flat_map(|adder| adder.inputs));
     }
     network.flops.retain(|flop| used[flop.output.node() as usize]);
 }

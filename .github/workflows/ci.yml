@@ -69,6 +69,9 @@ jobs:
       - uses: actions/checkout@v4
       # Yosys, ABC and Icarus Verilog. The Yosys of Ubuntu is too old for the scripts.
       - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          # Without it, the limit for requests from GitHub's own machines is often used up.
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: cargo build --release
       - run: python3 tools/fetch.py
         if: matrix.name == 'picorv32'

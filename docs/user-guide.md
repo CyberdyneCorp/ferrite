@@ -42,8 +42,8 @@ are used through Vulkan, Metal or Direct3D 12. `cargo build --release -p ferrite
 
 ## iCE40 FPGAs
 
-`--fpga ice40` uses LUTs and flip-flops. There are no carry chains, block RAM or DSPs yet: memories become
-flip-flops, so only small ones fit.
+`--fpga ice40` uses LUTs, carry chains and flip-flops. There is no block RAM and there are no DSPs yet:
+memories become flip-flops, so only small ones fit.
 
 All flip-flops of these FPGAs are 0 at power-on. A register that starts with 1 stores its inverse, and
 `$inverse` is added to its name in the netlist.

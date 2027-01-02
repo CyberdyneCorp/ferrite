@@ -1,6 +1,6 @@
 //! Replaces small pieces of logic by better structures.
 
-use ferrite_aig::{Aig, Lit, Network, count_live_fanouts};
+use ferrite_aig::{Adder, Aig, Lit, Network, count_live_fanouts, is_needed};
 use ferrite_cut::Cut;
 
 use crate::shapes::Shapes;
@@ -30,15 +30,20 @@ pub fn rewrite(network: &Network, limits: RewriteLimits) -> Network {
         ranges: vec![(0, 0); old.len()],
     };
     let mut map = vec![Lit::FALSE; old.len()];
-    for &node in old.inputs() {
-        let input = rewriter.aig.add_input();
-        rewriter.make_room();
-        rewriter.uses[input.node() as usize] = fanouts[node as usize];
-        map[node as usize] = input;
-    }
     for node in 1..old.len() as u32 {
         let uses = fanouts[node as usize];
-        let Some(fanins) = old.fanins(node).filter(|_| uses > 0) else { continue };
+        let Some(fanins) = old.fanins(node) else {
+            if is_needed(old, &fanouts, node) {
+                let input = rewriter.aig.copy_input(old, node, &map);
+                rewriter.make_room();
+                rewriter.uses[input.node() as usize] = uses;
+                map[node as usize] = input;
+            }
+            continue;
+        };
+        if uses == 0 {
+            continue;
+        }
         let fanins = fanins.map(|lit| map[lit.node() as usize].flip(lit.inverted()));
         map[node as usize] = rewriter.add(fanins, uses, required[node as usize]);
     }
@@ -49,7 +54,13 @@ pub fn rewrite(network: &Network, limits: RewriteLimits) -> Network {
 fn required_levels(network: &Network, fanouts: &[u32]) -> Vec<u32> {
     let aig = &network.aig;
     let mut required = vec![network.depth(); aig.len()];
-    for node in (1..aig.len() as u32).rev().filter(|&node| fanouts[node as usize] > 0) {
+    for node in (1..aig.len() as u32).rev() {
+        if let Some(adder) = aig.adder_of(node).filter(|adder| adder.sum == node) {
+            limit_inputs(adder, &mut required);
+        }
+        if fanouts[node as usize] == 0 {
+            continue;
+        }
         for fanin in aig.fanins(node).into_iter().flatten() {
             let limit = required[node as usize].saturating_sub(1);
             let fanin = &mut required[fanin.node() as usize];
@@ -57,6 +68,17 @@ fn required_levels(network: &Network, fanouts: &[u32]) -> Vec<u32> {
         }
     }
     required
+}
+
+/// Gives the inputs of an adder the levels that its outputs need, as [`Aig::add_adder`] sets them.
+fn limit_inputs(adder: &Adder, required: &mut [u32]) {
+    let sum = required[adder.sum as usize].saturating_sub(2);
+    let carry = required[adder.carry() as usize];
+    let [a, b, chain] = adder.inputs.map(|lit| lit.node() as usize);
+    for input in [a, b] {
+        required[input] = required[input].min(sum).min(carry.saturating_sub(2));
+    }
+    required[chain] = required[chain].min(sum).min(carry);
 }
 
 struct Rewriter {

@@ -1,6 +1,6 @@
 //! Covers logic with LUTs: as shallow as possible, and then as small as possible at that depth.
 
-use ferrite_aig::{Aig, Lit, Network};
+use ferrite_aig::{Adder, Aig, Lit, Network};
 use ferrite_ir::Direction;
 
 use crate::ice40;
@@ -10,6 +10,10 @@ use ferrite_cut::{Cut, CutSet};
 /// Rounds that choose by shared area, and then by what each node really adds.
 const FLOW_ROUNDS: usize = 3;
 const EXACT_ROUNDS: usize = 3;
+
+/// Time through a LUT and the wire to it, and through one bit of a carry chain, which has no such wire.
+const LUT_DELAY: u32 = 8;
+const CARRY_DELAY: u32 = 1;
 
 /// Maps a design to LUTs of up to `inputs` inputs, from 2 to 6, and flip-flops.
 #[must_use]
@@ -52,6 +56,9 @@ pub(crate) fn count_fanouts(network: &Network) -> Vec<u32> {
         for fanin in network.aig.fanins(node).into_iter().flatten() {
             fanouts[fanin.node() as usize] += 1;
         }
+    }
+    for input in network.aig.adders().iter().flat_map(|adder| adder.inputs) {
+        fanouts[input.node() as usize] += 1;
     }
     fanouts
 }
@@ -97,11 +104,38 @@ impl<'a> Mapper<'a> {
     }
 
     fn arrival_of(&self, cut: &Cut) -> u32 {
-        cut.leaves().iter().map(|&leaf| self.arrival[leaf as usize]).max().unwrap_or(0) + 1
+        cut.leaves().iter().map(|&leaf| self.arrival[leaf as usize]).max().unwrap_or(0) + LUT_DELAY
+    }
+
+    /// Updates when the outputs of an adder are ready. Nodes that are no such outputs stay as they are.
+    fn pass_adder(&mut self, node: u32) {
+        if let Some(adder) = self.aig.adder_of(node).filter(|adder| adder.sum == node) {
+            let [a, b, carry] = adder.inputs.map(|lit| self.arrival[lit.node() as usize]);
+            let entry = a.max(b) + LUT_DELAY;
+            self.arrival[adder.sum as usize] = entry.max(carry + LUT_DELAY);
+            self.arrival[adder.carry() as usize] = entry.max(carry + CARRY_DELAY);
+        }
+    }
+
+    /// Counts an adder as a use of its inputs, and gives them the time that its outputs leave.
+    fn require_inputs(&mut self, adder: &Adder) {
+        let sum = self.required[adder.sum as usize].saturating_sub(LUT_DELAY);
+        let carry = self.required[adder.carry() as usize];
+        let through = sum.min(carry.saturating_sub(LUT_DELAY));
+        let limits = [through, through, sum.min(carry.saturating_sub(CARRY_DELAY))];
+        for (input, limit) in adder.inputs.into_iter().zip(limits) {
+            let at = input.node() as usize;
+            self.uses[at] += 1;
+            self.required[at] = self.required[at].min(limit);
+        }
     }
 
     fn choose_by_flow(&mut self, fastest: bool) {
-        for node in self.nodes() {
+        for node in 1..self.aig.len() as u32 {
+            if self.aig.fanins(node).is_none() {
+                self.pass_adder(node);
+                continue;
+            }
             let at = node as usize;
             let mut best = (u32::MAX, f32::INFINITY, 0);
             for (number, cut) in self.cuts.of(node).iter().enumerate() {
@@ -133,10 +167,14 @@ impl<'a> Mapper<'a> {
             self.uses[node as usize] += 1;
             self.required[node as usize] = depth;
         }
-        for node in self.nodes().rev() {
+        for node in (1..self.aig.len() as u32).rev() {
             let at = node as usize;
-            if self.uses[at] > 0 {
-                let before = self.required[at].saturating_sub(1);
+            if self.aig.fanins(node).is_none() {
+                if let Some(adder) = self.aig.adder_of(node).filter(|adder| adder.sum == node) {
+                    self.require_inputs(adder);
+                }
+            } else if self.uses[at] > 0 {
+                let before = self.required[at].saturating_sub(LUT_DELAY);
                 for &leaf in self.cut(node).leaves() {
                     self.uses[leaf as usize] += 1;
                     let required = &mut self.required[leaf as usize];
@@ -151,7 +189,11 @@ impl<'a> Mapper<'a> {
 
     fn choose_exactly(&mut self) {
         let mut stack = Vec::new();
-        for node in self.nodes() {
+        for node in 1..self.aig.len() as u32 {
+            if self.aig.fanins(node).is_none() {
+                self.pass_adder(node);
+                continue;
+            }
             let at = node as usize;
             if self.uses[at] == 0 {
                 self.arrival[at] = self.arrival_of(self.cut(node));
@@ -232,11 +274,12 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        self.add_adders();
         self.add_flops();
         self.add_ports();
         let sinks = self.network.sinks();
         let arrival = sinks.map(|lit| self.mapper.arrival[lit.node() as usize]);
-        self.out.depth = arrival.max().unwrap_or(0);
+        self.out.depth = arrival.max().unwrap_or(0).div_ceil(LUT_DELAY);
         self.out
     }
 
@@ -276,7 +319,8 @@ impl<'a> Writer<'a> {
     fn data_sinks(&self) -> impl Iterator<Item = Lit> + use<'a> {
         let outputs = self.network.ports.iter().filter(|p| p.direction == Direction::Output);
         let outputs = outputs.flat_map(|port| port.bits.iter().copied());
-        outputs.chain(self.network.flops.iter().map(|flop| flop.data))
+        let adders = self.network.aig.adders().iter().flat_map(|adder| adder.inputs);
+        outputs.chain(self.network.flops.iter().map(|flop| flop.data)).chain(adders)
     }
 
     fn net(&self, lit: Lit) -> Net {
@@ -310,6 +354,18 @@ impl<'a> Writer<'a> {
             return Control { net: self.net(lit), high: true };
         }
         Control { net: self.net(lit.positive()), high: !lit.inverted() }
+    }
+
+    fn add_adders(&mut self) {
+        for adder in self.network.aig.adders() {
+            let inputs = adder.inputs.map(|lit| self.net(lit));
+            let [sum, carry] = [adder.sum, adder.carry()].map(|node| {
+                (self.mapper.uses[node as usize] > 0).then(|| self.net(Lit::new(node)))
+            });
+            for primitive in ice40::adder(inputs, sum, carry) {
+                self.push("add", CellKind::Primitive(primitive));
+            }
+        }
     }
 
     fn add_flops(&mut self) {

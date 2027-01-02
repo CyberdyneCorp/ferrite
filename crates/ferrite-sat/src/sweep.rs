@@ -122,15 +122,14 @@ impl<'a> Sweeper<'a> {
     }
 
     fn run(&mut self) {
-        for &node in self.old.inputs() {
-            self.map[node as usize] = self.prover.aig.add_input();
-        }
         let mut members = std::mem::take(&mut self.members).into_iter().peekable();
         let all: Vec<u32> = members.clone().collect();
         for node in 0..self.old.len() as u32 {
             if let Some(gate) = self.old.fanins(node) {
                 let [a, b] = gate.map(|lit| self.map[lit.node() as usize].flip(lit.inverted()));
                 self.map[node as usize] = self.prover.aig.and(a, b);
+            } else if node > 0 {
+                self.map[node as usize] = self.prover.aig.copy_input(self.old, node, &self.map);
             }
             if members.next_if_eq(&node).is_some() {
                 self.visit(node, &all);
@@ -208,7 +207,10 @@ impl<'a> Sweeper<'a> {
                 (0..64).fold(0, |word, place| {
                     // Beside the examples themselves, try some that are similar.
                     let change = place >= count && mix(mix(input as u32) ^ place as u32) % 16 == 0;
-                    word | u64::from(self.examples[place % count][input] != change) << place
+                    // An example lacks the inputs that came after its question.
+                    let example = self.examples[place % count].get(input).copied();
+                    let bit = example.unwrap_or_else(|| mix(input as u32 ^ place as u32) & 1 == 1);
+                    word | u64::from(bit != change) << place
                 })
             })
             .collect();
