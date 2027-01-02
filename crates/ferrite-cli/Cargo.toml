@@ -11,15 +11,18 @@ repository.workspace = true
 workspace = true
 
 [features]
-default = ["gpu"]
+default = ["gpu", "tui"]
 # Simulates on WebGPU devices.
 gpu = ["dep:ferrite-gpu"]
+# The terminal interface, `ferrite tui`.
+tui = ["dep:termite-tui"]
 
 [dependencies]
 clap.workspace = true
 ferrite-gpu = { workspace = true, optional = true }
 ferrite-synth = { workspace = true, features = ["threads"] }
 serde_json.workspace = true
+termite-tui = { workspace = true, optional = true }
 
 [[bin]]
 name = "ferrite"

@@ -25,6 +25,7 @@ ferrite-sim = { version = "0.1.0", path = "crates/ferrite-sim" }
 ferrite-sat = { version = "0.1.0", path = "crates/ferrite-sat" }
 bytemuck = "1"
 clap = { version = "4.5", features = ["derive"] }
+termite-tui = "1.0.0"
 pollster = "1"
 proptest = "1"
 rustc-hash = "2"

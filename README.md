@@ -13,10 +13,11 @@ faster than Yosys and ABC there. It needs fewer LUTs, but still 5 % more area fo
 ```sh
 cargo build --release
 target/release/ferrite synth cpu.v --top cpu --lut 4 -o cpu.json
+target/release/ferrite tui cpu.v --top cpu      # run, compare and run again in the terminal
 ```
 
 - [User guide](docs/user-guide.md): options, supported Verilog, differences from Yosys
-- [Roadmap](docs/roadmap.md): WebGPU, better quality, a terminal interface, FPGA families, SystemVerilog, VHDL
+- [Roadmap](docs/roadmap.md): WebGPU, better quality, FPGA families, SystemVerilog, VHDL
 - [Specifications](openspec/specs), and the [changes](openspec/changes/archive) that led to them with their designs
 
 To work on Ferrite, run `just ci`. It needs Yosys, ABC, Icarus Verilog and OpenSpec.
