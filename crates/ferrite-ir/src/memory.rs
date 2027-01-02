@@ -78,9 +78,18 @@ pub struct ReadPort {
     pub result: ReadResult,
 }
 
+/// A read without a clock.
+#[derive(Clone, Debug)]
+pub struct DirectRead {
+    /// Number of the element, in as few bits as the memory needs.
+    pub address: Value,
+    /// The values to replace, which all show that element.
+    pub values: Vec<Value>,
+}
+
 /// An array that fits memory cells.
 #[derive(Clone, Debug)]
-pub struct Memory {
+pub struct Memory<Read = ReadPort> {
     /// Name of the array.
     pub name: String,
     /// Width of an element.
@@ -90,7 +99,7 @@ pub struct Memory {
     /// The write port, if anything writes.
     pub write: Option<WritePort>,
     /// The read ports.
-    pub reads: Vec<ReadPort>,
+    pub reads: Vec<Read>,
     /// Value at power-on, where known.
     pub initial: Option<Bits>,
     /// Whether any value will do for a read of an element that is written at that moment.
@@ -105,11 +114,66 @@ impl Memory {
     }
 }
 
+impl<Read> Memory<Read> {
+    fn with_reads<Other>(self, reads: Vec<Other>) -> Memory<Other> {
+        let Self { name, width, depth, write, initial, any_on_collision, .. } = self;
+        Memory { name, width, depth, write, reads, initial, any_on_collision }
+    }
+}
+
 /// Finds the arrays whose reads all go straight into registers without resets and initial values, or have
 /// an address that comes straight from registers. Use it
 /// after [`infer_controls`](crate::infer_controls), which finds the enables of these registers.
 #[must_use]
 pub fn find_memories(module: &mut Module) -> Vec<Memory> {
+    let (found, uses) = find_arrays(module);
+    let mut memories = Vec::new();
+    for Found { memory, array, elements } in found {
+        let clock = memory.write.as_ref().map(|write| write.clock);
+        let readers = uses.readers(module, &elements);
+        if let Some(reads) = read_ports(module, &array, clock, readers, memory.depth) {
+            memories.push(memory.with_reads(reads));
+        }
+    }
+    memories
+}
+
+/// Finds the arrays that something writes, with all reads as they are: at any time, and with any address.
+#[must_use]
+pub fn find_direct_memories(module: &mut Module) -> Vec<Memory<DirectRead>> {
+    let (mut found, _) = find_arrays(module);
+    found.retain(|found| found.memory.write.is_some());
+    let with_reads = |Found { memory, elements, .. }: Found| {
+        let width = Memory::address_width(memory.depth);
+        let mut reads: Vec<DirectRead> = Vec::new();
+        for Element { index, value } in elements {
+            let address = module.graph.extend(index, width, true);
+            match reads.iter_mut().find(|read| read.address == address) {
+                Some(read) => read.values.push(value),
+                None => reads.push(DirectRead { address, values: vec![value] }),
+            }
+        }
+        memory.with_reads(reads)
+    };
+    found.into_iter().map(with_reads).collect()
+}
+
+/// An array with one write port, or none, of which only whole elements are read.
+struct Found {
+    /// Still without its reads.
+    memory: Memory<()>,
+    array: Array,
+    elements: Vec<Element>,
+}
+
+/// An element that something reads.
+#[derive(Clone, Copy)]
+struct Element {
+    index: Value,
+    value: Value,
+}
+
+fn find_arrays(module: &mut Module) -> (Vec<Found>, Uses) {
     let mut writes = Vec::new();
     for array in &module.arrays {
         let mut port = find_write(&mut module.graph, array);
@@ -119,26 +183,23 @@ pub fn find_memories(module: &mut Module) -> Vec<Memory> {
         writes.push(port);
     }
     let uses = Uses::new(module, &writes);
-    let mut memories = Vec::new();
-    for (at, write) in writes.into_iter().enumerate() {
-        let array = &module.arrays[at];
-        let Some(readers) = uses.readers(module, array.wire) else { continue };
-        let Some(write) = write.filter(|_| !readers.is_empty()) else { continue };
-        let depth = module.wires[array.wire.0 as usize].width / array.width;
-        let array = module.arrays[at].clone();
-        let clock = write.as_ref().map(|write| write.clock);
-        let Some(reads) = read_ports(module, &array, clock, readers, depth) else { continue };
-        memories.push(Memory {
-            name: module.wires[array.wire.0 as usize].name.clone(),
+    let mut found = Vec::new();
+    for (array, write) in module.arrays.iter().zip(writes) {
+        let Some(elements) = uses.elements(module, array) else { continue };
+        let Some(write) = write.filter(|_| !elements.is_empty()) else { continue };
+        let wire = &module.wires[array.wire.0 as usize];
+        let memory = Memory {
+            name: wire.name.clone(),
             width: array.width,
-            depth,
+            depth: wire.width / array.width,
             write,
-            reads,
-            initial: array.initial,
+            reads: Vec::new(),
+            initial: array.initial.clone(),
             any_on_collision: array.any_on_collision,
-        });
+        };
+        found.push(Found { memory, array: array.clone(), elements });
     }
-    memories
+    (found, uses)
 }
 
 /// A reader of an element, and the number of the element.
@@ -461,34 +522,43 @@ impl Uses {
         self.of.get(&value).map_or(&[], Vec::as_slice)
     }
 
-    /// Everything that reads elements of an array, or `None` if something reads the array in another way.
-    fn readers(&self, module: &Module, array: WireId) -> Option<Vec<Reader>> {
+    /// The elements of an array that something reads, or `None` if something reads the array in another way.
+    fn elements(&self, module: &Module, array: &Array) -> Option<Vec<Element>> {
         let graph = &module.graph;
-        let wire =
-            self.of.keys().copied().find(|&value| graph.node(value).op == Op::Wire(array))?;
-        let width = module.arrays.iter().find(|found| found.wire == array)?.width;
-        let mut readers = Vec::new();
+        let is_array = |&value: &Value| graph.node(value).op == Op::Wire(array.wire);
+        let wire = self.of.keys().copied().find(is_array)?;
+        let mut elements = Vec::new();
         for &by in self.of(wire) {
-            let Use::Node(select) = by else { return None };
-            let Op::Select { index, stride, .. } = graph.node(select).op else { return None };
-            if stride != width || graph.width(select) != width {
+            let Use::Node(value) = by else { return None };
+            let Op::Select { index, stride, .. } = graph.node(value).op else { return None };
+            if stride != array.width || graph.width(value) != array.width {
                 return None;
             }
-            match self.registers(module, select) {
+            elements.push(Element { index, value });
+        }
+        elements.sort_by_key(|element| element.value);
+        Some(elements)
+    }
+
+    /// What uses each element, registers first.
+    fn readers(&self, module: &Module, elements: &[Element]) -> Vec<Reader> {
+        let mut readers = Vec::new();
+        for &Element { index, value } in elements {
+            match self.registers(module, value) {
                 Some(registers) => {
-                    readers.extend(registers.into_iter().map(|(register, lo)| Reader {
-                        index,
-                        by: ReadBy::Register { register, lo },
-                    }))
+                    let by = registers
+                        .into_iter()
+                        .map(|(register, lo)| ReadBy::Register { register, lo });
+                    readers.extend(by.map(|by| Reader { index, by }));
                 }
-                None => readers.push(Reader { index, by: ReadBy::Value(select) }),
+                None => readers.push(Reader { index, by: ReadBy::Value(value) }),
             }
         }
         readers.sort_by_key(|reader| match reader.by {
             ReadBy::Register { register, .. } => (0, register.0),
             ReadBy::Value(value) => (1, value.0),
         });
-        Some(readers)
+        readers
     }
 
     /// The registers that store a value, each with its lowest bit, or `None` if something else reads it.

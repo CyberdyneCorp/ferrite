@@ -5,6 +5,7 @@
 
 mod cells;
 mod ecp5;
+mod ecp5_lut_ram;
 mod flops;
 mod ice40;
 mod ice40_dsp;
@@ -15,6 +16,7 @@ mod netlist;
 
 pub use cells::{MapError, map_cells};
 pub use ecp5::adapt_to_ecp5;
+pub use ecp5_lut_ram::use_lut_memory;
 pub use flops::adapt_flops;
 pub use ice40::adapt_to_ice40;
 pub use ice40_dsp::use_multipliers;

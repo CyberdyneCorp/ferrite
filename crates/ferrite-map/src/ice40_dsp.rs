@@ -1,6 +1,6 @@
 //! Builds products from the multipliers of iCE40 UltraPlus FPGAs.
 
-use ferrite_ir::{Block, Graph, Module, Op, Value};
+use ferrite_ir::{Block, BlockPath, Graph, Module, Op, Value};
 
 /// Bits of each operand of a multiplier.
 const OPERAND_WIDTH: u32 = 16;
@@ -206,7 +206,7 @@ fn multiply(module: &mut Module, partial: &Partial, number: usize) -> Value {
         inputs,
         outputs: vec![("O", 2 * OPERAND_WIDTH)],
         names: Vec::new(),
-        levels: Some(6),
+        path: Some(BlockPath { from: &["A", "B"], levels: 6 }),
     });
     module.graph.extend(output, partial.width, signed)
 }
