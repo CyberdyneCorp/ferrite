@@ -1,5 +1,7 @@
 //! Restructures logic so that it needs fewer gates.
 
+mod cone;
+mod factor;
 mod registers;
 mod rewrite;
 mod shapes;

@@ -6,51 +6,51 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 
 | Design and target | | Ferrite | Yosys and ABC | |
 | --- | --- | --- | --- | --- |
-| PicoRV32, LUT4 | Time | 0.041 s | 1.35 s | 33 times as fast |
+| PicoRV32, LUT4 | Time | 0.049 s | 1.35 s | 28 times as fast |
 | | Memory | 17 MB | 55 MB | |
-| | LUTs | 3453 | 3904 | 11.6 % better |
+| | LUTs | 3400 | 3904 | 12.9 % better |
 | | Depth | 9 | 10 | better |
-| PicoRV32, LUT5 | Time | 0.054 s | 1.36 s | 25 times as fast |
-| | LUTs | 2849 | 3038 | 6.2 % better |
+| PicoRV32, LUT5 | Time | 0.062 s | 1.36 s | 22 times as fast |
+| | LUTs | 2832 | 3038 | 6.8 % better |
 | | Depth | 8 | 8 | equal |
-| PicoRV32, LUT6 | Time | 0.059 s | 1.35 s | 23 times as fast |
-| | LUTs | 2078 | 2192 | 5.2 % better |
+| PicoRV32, LUT6 | Time | 0.068 s | 1.35 s | 20 times as fast |
+| | LUTs | 2070 | 2192 | 5.6 % better |
 | | Depth | 7 | 7 | equal |
-| PicoRV32, sky130 | Time | 0.143 s | 2.25 s | 16 times as fast |
+| PicoRV32, sky130 | Time | 0.150 s | 2.25 s | 15 times as fast |
 | | Memory | 23 MB | 63 MB | |
-| | Area | 77 275 µm² | 78 792 µm² | 1.9 % better |
-| | Cells | 6986 | 6066 | **15 % more** |
-| | Longest path | 2.67 ns | 5.74 ns | 53 % better |
-| 16 multipliers of 32 bits, LUT4 | Time | 0.639 s | 5.09 s | 8 times as fast |
-| | Memory | 90 MB | 387 MB | |
+| | Area | 76 207 µm² | 78 792 µm² | 3.3 % better |
+| | Cells | 6831 | 6066 | **13 % more** |
+| | Longest path | 2.83 ns | 5.74 ns | 51 % better |
+| 16 multipliers of 32 bits, LUT4 | Time | 0.667 s | 5.09 s | 8 times as fast |
+| | Memory | 89 MB | 387 MB | |
 | | LUTs | 43 856 | 46 352 | 5.4 % better |
 | | Depth | 16 | 17 | better |
-| 16 multipliers of 32 bits, sky130 | Time | 1.64 s | 26.1 s | 16 times as fast |
+| 16 multipliers of 32 bits, sky130 | Time | 1.76 s | 26.1 s | 15 times as fast |
 | | Memory | 134 MB | 779 MB | |
-| | Area | 573 050 µm² | 581 526 µm² | 1.5 % better |
-| | Longest path | 4.64 ns | 10.10 ns | 54 % better |
-| biRISC-V core, LUT4 | Time | 0.666 s | 19.2 s | 29 times as fast |
-| | Memory | 51 MB | 284 MB | |
-| | LUTs | 21 112 | 24 873 | 15.1 % better |
-| | Depth | 33 | 59 | better |
-| biRISC-V core, LUT6 | Time | 0.824 s | 19.3 s | 23 times as fast |
-| | LUTs | 15 141 | 17 696 | 14.4 % better |
+| | Area | 576 513 µm² | 581 526 µm² | 0.9 % better |
+| | Longest path | 4.58 ns | 10.10 ns | 55 % better |
+| biRISC-V core, LUT4 | Time | 0.733 s | 19.2 s | 26 times as fast |
+| | Memory | 54 MB | 284 MB | |
+| | LUTs | 21 126 | 24 873 | 15.1 % better |
+| | Depth | 31 | 59 | better |
+| biRISC-V core, LUT6 | Time | 0.913 s | 19.3 s | 21 times as fast |
+| | LUTs | 15 206 | 17 696 | 14.1 % better |
 | | Depth | 23 | 38 | better |
-| biRISC-V core, sky130 | Time | 1.48 s | 52.0 s | 35 times as fast |
-| | Memory | 96 MB | 338 MB | |
-| | Area | 442 039 µm² | 457 972 µm² | 3.5 % better |
-| | Longest path | 9.46 ns | 15.52 ns | 39 % better |
-| Ibex core, LUT4 | Time | 0.209 s | 8.23 s | 39 times as fast |
-| | Memory | 25 MB | 111 MB | |
-| | LUTs | 6098 | 5556 | **9.8 % worse** |
-| | Depth | 28 | 27 | **worse** |
-| Ibex core, LUT6 | Time | 0.270 s | 9.69 s | 36 times as fast |
-| | LUTs | 4066 | 4047 | **0.5 % worse** |
-| | Depth | 20 | 18 | **worse** |
-| Ibex core, sky130 | Time | 0.433 s | 6.89 s | 16 times as fast |
-| | Memory | 36 MB | 91 MB | |
-| | Area | 89 007 µm² | 83 352 µm² | **6.8 % worse** |
-| | Longest path | 7.77 ns | 13.25 ns | 41 % better |
+| biRISC-V core, sky130 | Time | 1.52 s | 52.0 s | 34 times as fast |
+| | Memory | 93 MB | 338 MB | |
+| | Area | 439 260 µm² | 457 972 µm² | 4.1 % better |
+| | Longest path | 9.70 ns | 15.52 ns | 38 % better |
+| Ibex core, LUT4 | Time | 0.232 s | 8.23 s | 35 times as fast |
+| | Memory | 32 MB | 111 MB | |
+| | LUTs | 5971 | 5556 | **7.5 % worse** |
+| | Depth | 27 | 27 | equal |
+| Ibex core, LUT6 | Time | 0.286 s | 9.69 s | 34 times as fast |
+| | LUTs | 4060 | 4047 | **0.3 % worse** |
+| | Depth | 19 | 18 | **worse** |
+| Ibex core, sky130 | Time | 0.451 s | 6.89 s | 15 times as fast |
+| | Memory | 35 MB | 91 MB | |
+| | Area | 87 239 µm² | 83 352 µm² | **4.7 % worse** |
+| | Longest path | 7.58 ns | 13.25 ns | 43 % better |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
 runs on demand only, with `just biriscv`, and each tool ran once.
@@ -131,6 +131,11 @@ Removing registers with one value took PicoRV32 from 86 651 to 82 439 µm², and
 Another 955 µm² were registers that only load `x`. Reads from its register file that share decoded
 lines saved 5276 µm², and 250 LUTs with 4 inputs. LUTs with 6 inputs gain nothing from that.
 Removal and rewriting take about 10 ms there, and about 0.2 s for the 16 multipliers, which gain only 0.1 %.
+
+Arms of a `case` that agree in some bits share the logic for these. Before the rewriting, pieces with up to 8 inputs are
+written as sums of products without common factors. Both together made the core of Ibex 2 % smaller, and its decoder for compressed
+instructions up to 15 %. The longest path of PicoRV32 in sky130 became 6 % longer, and the whole run takes 3 to 20 % longer.
+ABC repeats such steps several times, which is most of the reason why Ibex is still smaller with Yosys.
 
 ## Depth of the results
 

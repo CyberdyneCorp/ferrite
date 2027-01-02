@@ -322,16 +322,27 @@ impl<'a> Draft<'a> {
             .iter()
             .map(|arm| (self.bit(arm[0]), self.word(arm[1])))
             .collect();
-        let selects: Vec<Lit> = arms.iter().map(|arm| arm.0).collect();
-        let none = !self.aig.reduce(&selects, Lit::FALSE, Aig::or);
         let mut out = Vec::with_capacity(default.len());
         for (at, &default) in default.iter().enumerate() {
-            let mut terms: Vec<Lit> = Vec::with_capacity(arms.len() + 1);
+            // Arms often agree in a bit, even if their words differ.
+            let mut groups: Vec<(Lit, Vec<Lit>)> = Vec::new();
             for (select, word) in arms.iter().filter(|(_, word)| word[at] != Lit::UNKNOWN) {
-                terms.push(self.aig.and(*select, word[at]));
+                match groups.iter_mut().find(|(value, _)| *value == word[at]) {
+                    Some((_, selects)) => selects.push(*select),
+                    None => groups.push((word[at], vec![*select])),
+                }
             }
+            let mut terms: Vec<Lit> = Vec::with_capacity(groups.len() + 1);
             if default != Lit::UNKNOWN {
+                groups.retain(|(value, _)| *value != default);
+                let others: Vec<Lit> =
+                    groups.iter().flat_map(|(_, selects)| selects.iter().copied()).collect();
+                let none = !self.aig.reduce(&others, Lit::FALSE, Aig::or);
                 terms.push(self.aig.and(none, default));
+            }
+            for (value, selects) in &groups {
+                let any = self.aig.reduce(selects, Lit::FALSE, Aig::or);
+                terms.push(self.aig.and(any, *value));
             }
             out.push(self.aig.reduce(&terms, Lit::UNKNOWN, Aig::or));
         }

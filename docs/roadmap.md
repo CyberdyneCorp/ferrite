@@ -32,7 +32,7 @@ Yosys, in the same area.
 
 M5 has started: the core of [Ibex](https://github.com/lowRISC/ibex) synthesizes from its original source and is proven equal for
 LUTs, iCE40, ECP5 and sky130, with its slow multiplier. What is left is Ibex with its register file and clock gate,
-which needs a latch, and interfaces. Ibex also needs up to 10 % more area than with Yosys, the first design that does.
+which needs a latch, and interfaces. Ibex also needs 5 to 7 % more area than with Yosys, the first design that does.
 
 T1 is done. Starting runs when a file changes, and browsing the netlist, may follow. The libraries stay
 free of it, so that they still build for browsers.

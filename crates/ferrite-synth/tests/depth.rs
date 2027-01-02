@@ -46,3 +46,20 @@ fn loops_that_search_stay_shallow() {
     let found = depth(source, Target::Luts(4));
     assert!(found <= 7, "{found} levels");
 }
+
+/// Regression: arms shared the logic only if all of their bits were equal.
+#[test]
+fn arms_that_agree_in_a_bit_share_its_logic() {
+    let source = "module top(input [2:0] s, input a, b, output reg [7:0] y);
+                  always @* case (s)
+                    0: y = {7'd1, a}; 1: y = {7'd2, a}; 2: y = {7'd4, a}; 3: y = {7'd8, a};
+                    4: y = {7'd16, b}; 5: y = {7'd32, b}; 6: y = {7'd64, b}; 7: y = {7'd0, b};
+                  endcase endmodule";
+    let files = vec![("test.v".to_owned(), source.to_owned())];
+    let compiled = compile(files, &Options { top: None, defines: &[], include: &|_| None });
+    let module = compiled.module.expect("the source has no errors");
+    let result =
+        synthesize(module, Settings { sweep: None, ..Settings::new(Target::Luts(4)) }, &mut |_| {});
+    // One LUT for each bit, as the lowest one is `s[2] ? b : a`.
+    assert_eq!(result.expect("the design is valid").netlist.cells.len(), 8);
+}
