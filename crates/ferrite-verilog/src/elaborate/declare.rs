@@ -21,10 +21,10 @@ const MAX_COPIES: u32 = 1 << 16;
 /// The value of a parameter from outside, with the scope of its names and its place.
 #[derive(Clone, Copy)]
 pub(super) struct Override<'a> {
-    name: Option<Symbol>,
-    value: &'a Expr,
-    scope: ScopeId,
-    span: Span,
+    pub(super) name: Option<Symbol>,
+    pub(super) value: &'a Expr,
+    pub(super) scope: ScopeId,
+    pub(super) span: Span,
 }
 
 /// Takes what a parameter gets from outside, if it does.
@@ -50,8 +50,7 @@ pub(super) fn find_top<'a>(
         }
         return found;
     }
-    let mut used = Vec::new();
-    trees.iter().for_each(|tree| collect_instances(&tree.items, &mut used));
+    let used = used_modules(trees);
     let free: Vec<_> = trees.iter().filter(|tree| !used.contains(&tree.name)).collect();
     if let [only] = free[..] {
         return Some(only);
@@ -63,6 +62,13 @@ pub(super) fn find_top<'a>(
     };
     problems.error(free.first().map_or(Span::default(), |tree| tree.span), message);
     None
+}
+
+/// The modules that instances name.
+pub(super) fn used_modules(trees: &[ModuleTree]) -> Vec<Symbol> {
+    let mut used = Vec::new();
+    trees.iter().for_each(|tree| collect_instances(&tree.items, &mut used));
+    used
 }
 
 fn collect_instances(items: &[Item], used: &mut Vec<Symbol>) {
@@ -362,8 +368,7 @@ impl<'a> Elaborator<'a> {
         depth: u32,
     ) -> Result<()> {
         let Some(&tree) = self.modules.get(&instance.module) else {
-            let name = self.names.name(instance.module);
-            return error(span, format!("the module `{name}` is not defined"));
+            return self.declare_other(instance, scope, span);
         };
         let mut overrides = Vec::new();
         for (name, value, span) in &instance.parameters {

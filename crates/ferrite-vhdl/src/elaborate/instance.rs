@@ -1,6 +1,7 @@
 //! Entities and packages, and the instances of entities.
 
 use ferrite_base::{Diagnostics, Interner, Span, Symbol};
+use ferrite_ir::Argument;
 
 use super::declare::Region;
 use super::name::Denoted;
@@ -43,13 +44,29 @@ fn find_entity(units: &[Unit], name: Symbol) -> Option<&Unit> {
     units.iter().find(|unit| unit.name == name && matches!(unit.kind, UnitKind::Entity { .. }))
 }
 
+/// All entities.
+pub(super) fn entities(units: &[Unit]) -> impl Iterator<Item = &Unit> + Clone {
+    units.iter().filter(|unit| matches!(unit.kind, UnitKind::Entity { .. }))
+}
+
+/// The units that instances name.
+pub(super) fn used_units(units: &[Unit]) -> Vec<Symbol> {
+    let mut used = Vec::new();
+    for unit in units {
+        if let UnitKind::Architecture { body, .. } = &unit.kind {
+            collect_instances(&body.items, &mut used);
+        }
+    }
+    used
+}
+
 pub(super) fn find_top<'a>(
     units: &'a [Unit],
     top: Option<&str>,
     names: &Interner,
     problems: &mut Diagnostics,
 ) -> Option<&'a Unit> {
-    let mut entities = units.iter().filter(|unit| matches!(unit.kind, UnitKind::Entity { .. }));
+    let mut entities = entities(units);
     if let Some(top) = top {
         let found = entities.find(|unit| names.name(unit.name).eq_ignore_ascii_case(top));
         if found.is_none() {
@@ -57,12 +74,7 @@ pub(super) fn find_top<'a>(
         }
         return found;
     }
-    let mut used = Vec::new();
-    for unit in units {
-        if let UnitKind::Architecture { body, .. } = &unit.kind {
-            collect_instances(&body.items, &mut used);
-        }
-    }
+    let used = used_units(units);
     let free: Vec<_> = entities.filter(|unit| !used.contains(&unit.name)).collect();
     if let [only] = free[..] {
         return Some(only);
@@ -102,7 +114,7 @@ fn last_name(expr: &Expr) -> Option<Symbol> {
 }
 
 /// A generic or port and what an instance gives it.
-struct Connection<'a> {
+pub(super) struct Connection<'a> {
     name: Symbol,
     /// The port, or the part of it that is meant.
     formal: Option<&'a Expr>,
@@ -111,10 +123,10 @@ struct Connection<'a> {
 
 impl<'a> Elaborator<'a> {
     /// Expands the whole design.
-    pub(super) fn run(&mut self, top: &'a Unit) {
+    pub(super) fn run(&mut self, top: &'a Unit, arguments: &[Argument]) {
         self.out.name = self.spelled(top.name, top.span);
         let scope = self.add_scope(None, String::new());
-        if let Err(problem) = self.top(top, scope) {
+        if let Err(problem) = self.top(top, arguments, scope) {
             return self.problems.push(problem);
         }
         if !self.problems.has_errors() {
@@ -122,11 +134,17 @@ impl<'a> Elaborator<'a> {
         }
     }
 
-    fn top(&mut self, unit: &'a Unit, scope: ScopeId) -> Result<()> {
+    fn top(&mut self, unit: &'a Unit, arguments: &[Argument], scope: ScopeId) -> Result<()> {
         let UnitKind::Entity { generics, ports, .. } = &unit.kind else { return Ok(()) };
         self.use_names(scope, &unit.uses)?;
-        for generic in generics {
+        self.check_arguments(arguments, generics, unit.span)?;
+        for (at, generic) in generics.iter().enumerate() {
             let ty = self.subtype(&generic.subtype, scope)?;
+            if let Some(argument) = self.given_argument(arguments, at, generic) {
+                let value = self.argument_value(argument, &ty, generic.span)?;
+                self.declare_generic(generic, value, scope)?;
+                continue;
+            }
             let Some(default) = &generic.default else {
                 let message = "a generic of the top entity needs a default value";
                 return error(generic.span, message);
@@ -260,6 +278,9 @@ impl<'a> Elaborator<'a> {
         let component = if instance.direct { None } else { self.component(instance, scope)? };
         let name = last_name(&instance.unit).filter(|_| self.is_in_work(&instance.unit));
         let Some(unit) = name.and_then(|name| find_entity(self.units, name)) else {
+            if let Some(component) = component {
+                return self.other_instance(instance, component, label, scope, span);
+            }
             let name = name.map_or("", |name| self.names.name(name));
             return error(instance.unit.span, format!("the entity `{name}` is not defined"));
         };
@@ -323,7 +344,7 @@ impl<'a> Elaborator<'a> {
     }
 
     /// Finds out which generic or port each entry of a map means.
-    fn connections(
+    pub(super) fn connections(
         &self,
         list: &'a [Association],
         interfaces: &[Interface],
@@ -361,7 +382,7 @@ impl<'a> Elaborator<'a> {
         Ok(out)
     }
 
-    fn generics(
+    pub(super) fn generics(
         &mut self,
         generics: &[Interface],
         given: &[Connection<'a>],
@@ -399,7 +420,7 @@ impl<'a> Elaborator<'a> {
         Ok(())
     }
 
-    fn ports(
+    pub(super) fn ports(
         &mut self,
         ports: &'a [Interface],
         given: &[Connection<'a>],

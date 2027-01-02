@@ -47,6 +47,8 @@ impl Elaborator<'_> {
             self.out.wires[wire.0 as usize].drivers =
                 drives.iter().map(|drive| Driver { lo: drive.lo, value: drive.value }).collect();
         }
+        let parts = std::mem::take(&mut self.parts);
+        self.out.join(&parts);
     }
 
     fn add_ports(&mut self, top: &Unit, scope: ScopeId) {

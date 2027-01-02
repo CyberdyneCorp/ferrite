@@ -235,8 +235,8 @@ enumerations, and default values of structure members.
 
 ## VHDL
 
-Files that end in `.vhd` or `.vhdl` are read as VHDL-2008. One run takes either VHDL or Verilog files, and a mix is an error
-for now. The order of files and units does not matter. All files belong to the library `work`.
+Files that end in `.vhd` or `.vhdl` are read as VHDL-2008, also in one run with [files in Verilog](#vhdl-and-verilog-in-one-design).
+The order of files and units does not matter. All files belong to the library `work`.
 
 ```sh
 ferrite synth alu.vhd cpu.vhd --top cpu --lut 4 -o cpu.json
@@ -269,6 +269,22 @@ that print.
   configurations, packages with generics, and the packages `math_real`, `textio` and
   `numeric_std_unsigned`, and those of Synopsys. Each is an error with its place.
 - If an entity has several architectures and the instance names none, the last one is used, with a warning.
+
+## VHDL and Verilog in one design
+
+```sh
+ferrite synth cpu.v uart.vhd --top cpu --lut 4 -o cpu.json
+```
+
+Modules in Verilog or SystemVerilog can have instances of entities, and architectures can have instances of modules. The names
+of modules, ports and parameters may differ in case between the languages.
+
+- **An entity in Verilog** is used like a module: `uart #(.DIVIDER(16)) u(.clk(clk), ...)`. Generics can be integers, enumerations, `boolean`,
+  `std_logic` and vectors. Ports cannot be records or arrays of words. Signed ports count as unsigned in Verilog.
+- **A module in VHDL** needs a `component` with its name. `entity work.name` only finds entities. The component must have every
+  input of the module, with the same number of bits. Outputs may be left out. Integers become signed parameters with 32 bits.
+- **Inputs must be connected**, as the default value of the other language does not count. `.*` is an error there.
+- Latches are checked for each language alone. So a module in Verilog that only has a clock gate cannot be used in VHDL.
 
 ## Differences from Yosys
 

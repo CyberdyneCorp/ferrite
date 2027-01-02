@@ -519,6 +519,7 @@ dependencies = [
 name = "ferrite-ir"
 version = "0.1.0"
 dependencies = [
+ "ferrite-base",
  "proptest",
  "rustc-hash 2.1.5",
 ]

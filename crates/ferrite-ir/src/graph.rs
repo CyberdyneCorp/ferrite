@@ -192,6 +192,52 @@ impl Graph {
         })
     }
 
+    /// Adds an operation of another graph, whose operands `map` translates. It must not be a leaf.
+    pub(crate) fn copy(&mut self, from: &Self, node: Node, map: impl Fn(Value) -> Value) -> Value {
+        let op = match node.op {
+            Op::Constant(index) => return self.constant(from.constants[index as usize].clone()),
+            Op::Wire(_) | Op::Register(_) | Op::Input(_) | Op::Output { .. } => node.op,
+            Op::Not(a) => Op::Not(map(a)),
+            Op::And(a, b) => Op::And(map(a), map(b)),
+            Op::Or(a, b) => Op::Or(map(a), map(b)),
+            Op::Xor(a, b) => Op::Xor(map(a), map(b)),
+            Op::ReduceAnd(a) => Op::ReduceAnd(map(a)),
+            Op::ReduceOr(a) => Op::ReduceOr(map(a)),
+            Op::ReduceXor(a) => Op::ReduceXor(map(a)),
+            Op::Add(a, b) => Op::Add(map(a), map(b)),
+            Op::Sub(a, b) => Op::Sub(map(a), map(b)),
+            Op::Mul(a, b) => Op::Mul(map(a), map(b)),
+            Op::Divide(a, b) => Op::Divide(map(a), map(b)),
+            Op::Remainder(a, b) => Op::Remainder(map(a), map(b)),
+            Op::Equal(a, b) => Op::Equal(map(a), map(b)),
+            Op::Less(a, b) => Op::Less(map(a), map(b)),
+            Op::ShiftLeft(a, b) => Op::ShiftLeft(map(a), map(b)),
+            Op::ShiftRight(a, b) => Op::ShiftRight(map(a), map(b)),
+            Op::ShiftRightSigned(a, b) => Op::ShiftRightSigned(map(a), map(b)),
+            Op::Mux { select, when_true, when_false } => Op::Mux {
+                select: map(select),
+                when_true: map(when_true),
+                when_false: map(when_false),
+            },
+            Op::OneHotMux(list) => Op::OneHotMux(self.copy_list(from.list(list), map)),
+            Op::Concat(list) => Op::Concat(self.copy_list(from.list(list), map)),
+            Op::Slice { of, lo } => Op::Slice { of: map(of), lo },
+            Op::SignExtend(a) => Op::SignExtend(map(a)),
+            Op::Select { of, index, stride } => {
+                Op::Select { of: map(of), index: map(index), stride }
+            }
+            Op::Insert { of, index, data, stride, lo } => {
+                Op::Insert { of: map(of), index: map(index), data: map(data), stride, lo }
+            }
+        };
+        self.add_node(op, node.width)
+    }
+
+    fn copy_list(&mut self, list: &[Value], map: impl Fn(Value) -> Value) -> ListId {
+        let list: Vec<_> = list.iter().map(|&value| map(value)).collect();
+        self.add_list(&list)
+    }
+
     fn add_list(&mut self, values: &[Value]) -> ListId {
         if let Some(&list) = self.list_index.get(values) {
             return list;

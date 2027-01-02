@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+ferrite-base.workspace = true
 rustc-hash.workspace = true
 
 [dev-dependencies]

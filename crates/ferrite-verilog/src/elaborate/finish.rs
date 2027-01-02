@@ -59,6 +59,8 @@ impl Elaborator<'_> {
                 drivers: drives.iter().map(|d| Driver { lo: d.lo, value: d.value }).collect(),
             });
         }
+        let parts = std::mem::take(&mut self.parts);
+        self.out.join(&parts);
         self.check_latches();
         self.check_starts();
     }

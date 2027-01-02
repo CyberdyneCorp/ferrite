@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 pub struct Symbol(pub u32);
 
 /// Gives each distinct name one [`Symbol`].
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Interner {
     map: FxHashMap<Arc<str>, Symbol>,
     names: Vec<Arc<str>>,

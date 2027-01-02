@@ -8,7 +8,7 @@ import time
 import unittest
 
 from equiv import EQUAL, Aig, Design, Mismatch, add_vhdl_names, clock_gates_of, counts_up, first_proof, \
-    note_of, sabotage, top_of
+    note_of, sabotage, top_of, without_parameters
 
 
 def shell(script):
@@ -73,6 +73,13 @@ class VhdlNames(unittest.TestCase):
                 path = pathlib.Path(folder) / "design"
                 path.write_text(f"{mark} top: cpu\n{mark} targets: ecp5\n")
                 self.assertEqual((top_of(path), note_of(path, "targets")), ("cpu", "ecp5"))
+
+
+class MixedLanguages(unittest.TestCase):
+    def test_instances_lose_their_parameters(self):
+        text = "child #(.A(f(1)), .B(2)) x(a); child y(b); other #(3) z(c); child#(4) w(d);"
+        self.assertEqual(without_parameters(text, "child"),
+                         "child  x(a); child y(b); other #(3) z(c); child w(d);")
 
 
 class Sabotage(unittest.TestCase):
