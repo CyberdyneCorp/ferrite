@@ -4,9 +4,14 @@
 //! also if no input of the design can ever use it. The clock reaches all flip-flops at once, without a slope.
 
 mod analysis;
+mod buffers;
 mod design;
+mod families;
+mod improve;
+mod slacks;
 
 pub use analysis::{Report, Step, analyze};
+pub use improve::{Improvement, improve};
 
 use ferrite_liberty::Library;
 
@@ -15,6 +20,8 @@ use ferrite_liberty::Library;
 pub struct Conditions {
     /// The load of each output in picofarads. The estimate for the wire comes on top.
     pub output_load: f32,
+    /// The period of the clock that is enough, in nanoseconds. `None` for the shortest one.
+    pub period: Option<f32>,
 }
 
 impl Conditions {
@@ -28,6 +35,6 @@ impl Conditions {
             Some((gate.area, fall.max(rise)))
         });
         let smallest = sizes.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        Self { output_load: 4.0 * smallest.map_or(0.0, |(_, load)| load) }
+        Self { output_load: 4.0 * smallest.map_or(0.0, |(_, load)| load), period: None }
     }
 }

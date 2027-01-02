@@ -53,8 +53,10 @@ impl Table {
     /// The value between the entries, or along the line of the last two outside of the table.
     #[must_use]
     pub fn at(&self, first: f32, second: f32) -> f32 {
-        let (row, down) = place(&self.first, first);
-        let (column, right) = place(&self.second, second);
+        self.between(place(&self.first, first), place(&self.second, second))
+    }
+
+    fn between(&self, (row, down): (usize, f32), (column, right): (usize, f32)) -> f32 {
         let width = self.second.len().max(1);
         let in_row = |row: usize| {
             let value = self.values[row * width + column];
@@ -155,6 +157,19 @@ pub struct Arc {
     pub delay: [Table; 2],
     /// The slopes of the output, in the same way.
     pub slope: [Table; 2],
+}
+
+impl Arc {
+    /// Delay and slope of a falling or rising output, for the slope of the input and the load.
+    #[must_use]
+    pub fn at(&self, edge: usize, slope: f32, load: f32) -> (f32, f32) {
+        let (delay, output) = (&self.delay[edge], &self.slope[edge]);
+        let (row, column) = (place(&delay.first, slope), place(&delay.second, load));
+        // Nearly all libraries use the same axes for both, and finding the place takes most of the time.
+        let same = delay.first == output.first && delay.second == output.second;
+        let output = if same { output.between(row, column) } else { output.at(slope, load) };
+        (delay.between(row, column), output)
+    }
 }
 
 /// How long an input must be stable before the clock.

@@ -16,21 +16,19 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | PicoRV32, LUT6 | Time | 0.059 s | 1.35 s | 23 times as fast |
 | | LUTs | 2078 | 2192 | 5.2 % better |
 | | Depth | 7 | 7 | equal |
-| PicoRV32, sky130 | Time | 0.114 s | 2.11 s | 19 times as fast |
-| | Memory | 20 MB | 62 MB | |
-| | Area | 74 470 µm² | 77 185 µm² | 3.5 % better |
-| | Cells | 6385 | 5687 | **12 % more** |
-| | Depth | 15 | 22 | better |
-| | Longest path | 7.71 ns | 12.80 ns | better |
+| PicoRV32, sky130 | Time | 0.143 s | 2.25 s | 16 times as fast |
+| | Memory | 23 MB | 63 MB | |
+| | Area | 76 762 µm² | 78 792 µm² | 2.6 % better |
+| | Cells | 6825 | 6066 | **13 % more** |
+| | Longest path | 3.00 ns | 5.74 ns | 48 % better |
 | 16 multipliers of 32 bits, LUT4 | Time | 0.639 s | 5.09 s | 8 times as fast |
 | | Memory | 90 MB | 387 MB | |
 | | LUTs | 43 856 | 46 352 | 5.4 % better |
 | | Depth | 16 | 17 | better |
-| 16 multipliers of 32 bits, sky130 | Time | 1.31 s | 24.0 s | 18 times as fast |
-| | Memory | 127 MB | 780 MB | |
-| | Area | 536 795 µm² | 567 135 µm² | 5.3 % better |
-| | Depth | 23 | 44 | better |
-| | Longest path | 5.50 ns | 11.49 ns | better |
+| 16 multipliers of 32 bits, sky130 | Time | 1.55 s | 25.9 s | 17 times as fast |
+| | Memory | 134 MB | 779 MB | |
+| | Area | 570 888 µm² | 581 526 µm² | 1.8 % better |
+| | Longest path | 4.82 ns | 10.10 ns | 52 % better |
 | biRISC-V core, LUT4 | Time | 0.666 s | 19.2 s | 29 times as fast |
 | | Memory | 51 MB | 284 MB | |
 | | LUTs | 21 112 | 24 873 | 15.1 % better |
@@ -38,18 +36,17 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | biRISC-V core, LUT6 | Time | 0.824 s | 19.3 s | 23 times as fast |
 | | LUTs | 15 141 | 17 696 | 14.4 % better |
 | | Depth | 23 | 38 | better |
-| biRISC-V core, sky130 | Time | 1.19 s | 49.5 s | 42 times as fast |
-| | Memory | 92 MB | 338 MB | |
-| | Area | 424 067 µm² | 438 006 µm² | 3.2 % better |
-| | Depth | 45 | 62 | better |
-| | Longest path | 190 ns | 97 ns | **twice as long** |
+| biRISC-V core, sky130 | Time | 1.40 s | 51.6 s | 37 times as fast |
+| | Memory | 96 MB | 338 MB | |
+| | Area | 440 111 µm² | 457 972 µm² | 3.9 % better |
+| | Longest path | 10.45 ns | 15.52 ns | 33 % better |
 
 The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
 runs on demand only, with `just biriscv`, and each tool ran once.
 
-The longest paths are those that OpenSTA finds for both netlists, without buffers or stronger cells. In Ferrite's
-biRISC-V, one of the smallest inverters drives 5376 inputs, which alone takes 112 ns. Buffers are the next step of the
-[roadmap](roadmap.md).
+For sky130, both tools add buffers and choose strengths for speed; Yosys does so with `abc -constr`. OpenSTA measures the
+longest paths of both netlists. Yosys hands ABC only the logic between the registers, so ABC does not know what the
+flip-flops drive.
 
 The ratio of the times depends on the load of the machine, and varies by about a factor of two.
 
@@ -210,8 +207,7 @@ A GPU will pay off when later milestones simulate many times with one open devic
 - **More cells are not counted against area.** Building enables from plain flip-flops and logic would take
   PicoRV32 down by another 3 %, as sky130's flip-flop with enable is large. It would also need 42 % more
   cells, and thus more wires and power, so Ferrite does not do it.
-- Cells are chosen for area only, always in the smallest strength, and without regard to load. Yosys does the same
-  unless it is given a driving cell.
+- The longest paths are estimates before placement. Real wires change them.
 - Yosys runs its general `synth` script, which also looks for state machines and shared arithmetic.
 - The memory of ABC, which Yosys starts as another program, is not included.
 

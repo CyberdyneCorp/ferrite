@@ -1,0 +1,4 @@
+- [x] 1.1 Families of cells and the best buffer
+- [x] 1.2 Trees of buffers
+- [x] 1.3 Strengths, `--period` and the warning
+- [x] 1.4 Proofs, OpenSTA, tests and documentation

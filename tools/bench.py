@@ -63,6 +63,7 @@ def main():
     parser.add_argument("--lut", type=int, default=4)
     parser.add_argument("--liberty", type=pathlib.Path)
     parser.add_argument("--dont-use", nargs="*", default=[])
+    parser.add_argument("--driver", default="sky130_fd_sc_hd__inv_2", help="cell that drives the inputs in ABC")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--core", type=int, default=0)
     options = parser.parse_args()
@@ -78,8 +79,11 @@ def main():
                    "-o", ours, *target]
         if liberty:
             unused = " ".join(f"-dont_use {pattern}" for pattern in options.dont_use)
+            # With a driving cell and a load, ABC also adds buffers and chooses strengths.
+            constraints = pathlib.Path(folder) / "abc.constr"
+            constraints.write_text(f"set_driving_cell {options.driver}\nset_load {sta.LOAD * 1000}\n")
             script = (f"read_verilog {design}; synth -flatten -top {options.top}; "
-                      f"dfflibmap -liberty {liberty} {unused}; abc -liberty {liberty} {unused}; "
+                      f"dfflibmap -liberty {liberty} {unused}; abc -liberty {liberty} {unused} -constr {constraints}; "
                       f"opt_clean; write_verilog -noattr {theirs}")
         else:
             script = (f"read_verilog {design}; synth -flatten -top {options.top} "

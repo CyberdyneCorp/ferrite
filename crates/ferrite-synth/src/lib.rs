@@ -26,7 +26,7 @@ pub use ferrite_ir::Module;
 pub use ferrite_liberty::{LibertyError, Library};
 pub use ferrite_map::{Cell, CellKind, Net, Netlist, Primitive};
 pub use ferrite_sim::{CpuSimulator, LevelGraph, MAX_BATCHES, Signature, Simulator};
-pub use ferrite_timing::{Conditions, Report as TimingReport, Step as TimingStep};
+pub use ferrite_timing::{Conditions, Improvement, Report as TimingReport, Step as TimingStep};
 pub use ferrite_verilog::{Compiled, Options, compile};
 
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
@@ -37,7 +37,7 @@ use ferrite_map::{
 };
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
-use ferrite_timing::analyze;
+use ferrite_timing::{analyze, improve};
 
 /// Cuts kept for each node. More take longer and rarely help.
 const MAX_CUTS: usize = 16;
@@ -79,6 +79,8 @@ pub struct Settings<'a> {
     /// The load of each output in picofarads, for the longest path through library cells. `None` for that of four
     /// small inverters.
     pub output_load: Option<f32>,
+    /// The period of the clock in nanoseconds that is enough for library cells. `None` for the shortest one.
+    pub period: Option<f32>,
 }
 
 /// How to find equal logic.
@@ -99,7 +101,7 @@ impl<'a> Settings<'a> {
     /// A target, without the search for equal logic.
     #[must_use]
     pub fn new(target: Target<'a>) -> Self {
-        Self { target, sweep: None, output_load: None }
+        Self { target, sweep: None, output_load: None, period: None }
     }
 }
 
@@ -144,6 +146,8 @@ pub struct Synthesized {
     pub lost_initial_values: usize,
     /// What the search for equal logic did, if it ran.
     pub sweep: Option<SweepReport>,
+    /// Buffers and stronger cells, if the library has the data for them.
+    pub improvement: Option<Improvement>,
     /// How fast the design is, if the cells come from a library with such data.
     pub timing: Option<TimingReport>,
 }
@@ -172,6 +176,8 @@ pub enum Stage {
     Optimize,
     /// To LUTs or cells.
     Map,
+    /// Buffers and the strength of library cells.
+    Size,
     /// Analysis of the longest path.
     Time,
 }
@@ -186,6 +192,7 @@ impl Stage {
             Self::Sweep => "sweep",
             Self::Optimize => "optimize",
             Self::Map => "map",
+            Self::Size => "size",
             Self::Time => "time",
         }
     }
@@ -202,7 +209,7 @@ pub fn synthesize(
     settings: Settings<'_>,
     done: &mut dyn FnMut(Stage),
 ) -> Result<Synthesized, SynthError> {
-    let Settings { target, sweep, output_load } = settings;
+    let Settings { target, sweep, output_load, period } = settings;
     if let Target::Luts(size) = target
         && !(3..=6).contains(&size)
     {
@@ -238,7 +245,7 @@ pub fn synthesize(
     let network = balance(&remove_registers(&network));
     let network = balance(&rewrite(&network, REWRITE_LIMITS));
     done(Stage::Optimize);
-    let netlist = match target {
+    let mut netlist = match target {
         Target::Luts(size) => map_luts(&network, size, MAX_CUTS),
         Target::Ice40 | Target::Ice40Up => map_ice40(&network, MAX_CUTS),
         Target::Ecp5 => map_ecp5(&network, MAX_CUTS),
@@ -249,10 +256,13 @@ pub fn synthesize(
         }
     };
     done(Stage::Map);
+    let mut improvement = None;
     let timing = match target {
         Target::Cells(library) => {
-            let conditions = output_load
-                .map_or_else(|| Conditions::new(library), |output_load| Conditions { output_load });
+            let mut conditions = Conditions { period, ..Conditions::new(library) };
+            conditions.output_load = output_load.unwrap_or(conditions.output_load);
+            improvement = improve(&mut netlist, library, conditions);
+            done(Stage::Size);
             analyze(&netlist, library, conditions)
         }
         _ => None,
@@ -262,6 +272,7 @@ pub fn synthesize(
     }
     Ok(Synthesized {
         netlist,
+        improvement,
         timing,
         ands: network.aig.and_count(),
         and_depth: network.depth(),
