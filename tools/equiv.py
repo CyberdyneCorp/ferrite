@@ -901,8 +901,11 @@ def sabotage(path):
             break
     else:
         name = next(n for n, p in module["ports"].items() if p["direction"] == "output")
+        connections = [cell["connections"] for cell in module["cells"].values()]
         for bits in (module["ports"][name]["bits"], module["netnames"][name]["bits"]):
-            bits[0] = "1" if bits[0] == "0" else "0"
+            # An output may also get its 0 from a cell without inputs.
+            zeros = ["0", *(pins["LO"][0] for pins in connections if list(pins) == ["LO"])]
+            bits[0] = "1" if bits[0] in zeros else "0"
     path.write_text(json.dumps(netlist))
 
 
@@ -1197,6 +1200,8 @@ def check(job):
         wanted = ["--liberty", liberty] if liberty else ["--fpga" if fpga else "--lut", str(target)]
         for pattern in options.dont_use if liberty else []:
             wanted += ["--dont-use", pattern]
+        if liberty and options.for_layout:
+            wanted.append("--for-layout")
         try:
             run([options.ferrite, "synth", "-q", "-I", includes, design, "--top", top, "-o", netlist, *wanted],
                 options.timeout)
@@ -1221,6 +1226,7 @@ def main():
     parser.add_argument("--liberty", type=pathlib.Path, nargs="*",
                         default=[ROOT / "tests/liberty/tiny.lib"])
     parser.add_argument("--dont-use", nargs="*", default=[])
+    parser.add_argument("--for-layout", action="store_true", help="netlists for placement and routing")
     parser.add_argument("--skip", metavar="REGEX", help="points that are too hard to prove")
     parser.add_argument("--sabotage", action="store_true")
     parser.add_argument("--timeout", type=int, default=50)

@@ -32,6 +32,9 @@ pub(crate) struct Job {
     /// Clock period in nanoseconds that is enough. Default: as short as possible.
     #[arg(long, value_name = "NS", requires = "liberty", value_parser = parse_amount)]
     period: Option<f32>,
+    /// Make a netlist for placement and routing: no output shares a wire, and cells give the constants.
+    #[arg(long, requires = "liberty")]
+    for_layout: bool,
     /// Define a macro.
     #[arg(short = 'D', value_name = "NAME[=VALUE]")]
     defines: Vec<String>,
@@ -160,6 +163,7 @@ impl Job {
             sweep: (!self.no_sweep).then_some(sweep),
             output_load: self.output_load,
             period: self.period,
+            for_layout: self.for_layout,
         };
         let result = synthesize(module, settings, &mut |stage| clock.lap(stage.name()));
         if let Some(warning) = simulator.warning() {

@@ -50,6 +50,12 @@ timing: external
     python3 tools/sta.py
     python3 tools/sta.py target/external/picorv32.v --top picorv32
 
+# Makes a chip layout of PicoRV32 with LibreLane, from Ferrite's netlist and from Yosys's. Needs Docker, 10 GB
+# and 20 minutes, so nothing else runs it.
+layout: external
+    cargo build --release
+    python3 tools/librelane.py target/external/picorv32.v --top picorv32
+
 # Places and routes PicoRV32 and a memory on an iCE40 and an ECP5 with nextpnr, and compares the clock with that of Yosys.
 place: external
     cargo build --release

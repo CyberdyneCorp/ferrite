@@ -7,6 +7,19 @@ use crate::function::truth_table;
 use crate::syntax::{Group, Reader};
 use crate::timing::{CellTiming, Units, WireLoad};
 
+/// An output that always has the same value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tie {
+    /// Name of the cell.
+    pub name: String,
+    /// Area in the unit of the library.
+    pub area: f64,
+    /// Name of the output.
+    pub output: String,
+    /// Its value.
+    pub value: bool,
+}
+
 /// A cell with one output and no memory.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gate {
@@ -54,6 +67,8 @@ pub struct Library {
     pub gates: Vec<Gate>,
     /// Flip-flops.
     pub flip_flops: Vec<FlipFlop>,
+    /// Cells that give a constant.
+    pub ties: Vec<Tie>,
     /// How long the gates and flip-flops take, by name. Cells without such data are missing.
     pub timing: BTreeMap<String, CellTiming>,
     /// What wires add to a load, if the library says so.
@@ -104,6 +119,10 @@ impl Library {
             .filter_map(|pin| pin.names.first().map(|&name| name.to_owned()))
             .collect();
         let outputs: Vec<&Group> = of_direction("output").collect();
+        if inputs.is_empty() {
+            self.ties.extend(outputs.iter().filter_map(|pin| tie(name, area, pin)));
+            return;
+        }
         let mut memories = cell.groups_of("ff");
         match (memories.next(), memories.next()) {
             (Some(memory), None) => {
@@ -113,6 +132,15 @@ impl Library {
             _ => {}
         }
     }
+}
+
+fn tie(name: &str, area: f64, pin: &Group) -> Option<Tie> {
+    let value = match pin.attribute("function")?.trim() {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    Some(Tie { name: name.to_owned(), area, output: (*pin.names.first()?).to_owned(), value })
 }
 
 fn gate(name: &str, area: f64, inputs: Vec<String>, outputs: &[&Group]) -> Option<Gate> {

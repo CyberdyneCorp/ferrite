@@ -103,6 +103,35 @@ pub struct NetlistPort {
     pub bits: Vec<Net>,
 }
 
+impl NetlistPort {
+    /// Index of a bit in the source.
+    #[must_use]
+    pub fn index(&self, bit: usize) -> i64 {
+        let bit = bit as i64;
+        if self.ascending {
+            self.offset + self.bits.len() as i64 - 1 - bit
+        } else {
+            self.offset + bit
+        }
+    }
+
+    /// Whether the port is a single wire without an index.
+    #[must_use]
+    pub fn is_scalar(&self) -> bool {
+        self.bits.len() == 1 && self.offset == 0
+    }
+
+    /// Name of a bit, as registers of the same name have it.
+    #[must_use]
+    pub fn bit_name(&self, bit: usize) -> String {
+        if self.is_scalar() {
+            self.name.clone()
+        } else {
+            format!("{}[{}]", self.name, self.index(bit))
+        }
+    }
+}
+
 /// A mapped design.
 #[derive(Clone, Debug, Default)]
 pub struct Netlist {

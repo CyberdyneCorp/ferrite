@@ -197,6 +197,25 @@ Threads share at most 1 GiB, so large graphs get fewer of them.
 
 A GPU will pay off when later milestones simulate many times with one open device.
 
+## Finished layouts
+
+`tools/librelane.py` takes PicoRV32 through LibreLane 3.1.1 to a sky130 layout, once from Ferrite's netlist and once
+with LibreLane's own synthesis by Yosys. Both layouts have no routing or design rule errors, and match their netlists. At
+20 ns:
+
+| | Ferrite | Yosys |
+| --- | --- | --- |
+| Cells | 96 274 µm² | 103 081 µm² |
+| Wires | 390 mm | 399 mm |
+| Power | 11.9 mW | 11.8 mW |
+| Time to spare, slowest of nine corners | 0.78 ns | **-1.37 ns** |
+| Time to spare, typical corner | **7.65 ns** | 8.99 ns |
+
+With a clock of 10 or 13 ns, both miss the slowest corner, Ferrite by 0.3 to 0.5 ns more, and Yosys is 0.2 to 0.9 ns
+better in the typical one. **The lead before placement does not last**: LibreLane adds buffers and changes strengths itself.
+It allows ten readers for each signal, and adds more buffers to Ferrite's trees, which are deep where the estimate saw
+time to spare. Ferrite's layout stays 6 to 7 % smaller.
+
 ## What this does not show
 
 - **Smaller is not better in every way.** In PicoRV32, Ferrite uses more and smaller cells than Yosys, as
@@ -207,7 +226,7 @@ A GPU will pay off when later milestones simulate many times with one open devic
 - **More cells are not counted against area.** Building enables from plain flip-flops and logic would take
   PicoRV32 down by another 3 %, as sky130's flip-flop with enable is large. It would also need 42 % more
   cells, and thus more wires and power, so Ferrite does not do it.
-- The longest paths are estimates before placement. Real wires change them.
+- The longest paths are estimates before placement. [Real wires change them](#finished-layouts).
 - Yosys runs its general `synth` script, which also looks for state machines and shared arithmetic.
 - The memory of ABC, which Yosys starts as another program, is not included.
 

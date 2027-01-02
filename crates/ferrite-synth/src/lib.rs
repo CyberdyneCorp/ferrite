@@ -33,7 +33,8 @@ use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{
     BlockRam, MapError, Multiplier, adapt_flops, adapt_to_ecp5, adapt_to_ice40, map_cells,
-    map_ecp5, map_ice40, map_luts, use_block_ram, use_lut_memory, use_multipliers,
+    map_ecp5, map_ice40, map_luts, separate_outputs, tie_constants, use_block_ram, use_lut_memory,
+    use_multipliers,
 };
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
@@ -81,6 +82,9 @@ pub struct Settings<'a> {
     pub output_load: Option<f32>,
     /// The period of the clock in nanoseconds that is enough for library cells. `None` for the shortest one.
     pub period: Option<f32>,
+    /// Whether tools for placement and routing read the netlist: each output then has a cell of its own, and
+    /// constants come from cells. Only for library cells.
+    pub for_layout: bool,
 }
 
 /// How to find equal logic.
@@ -101,7 +105,7 @@ impl<'a> Settings<'a> {
     /// A target, without the search for equal logic.
     #[must_use]
     pub fn new(target: Target<'a>) -> Self {
-        Self { target, sweep: None, output_load: None, period: None }
+        Self { target, sweep: None, output_load: None, period: None, for_layout: false }
     }
 }
 
@@ -209,7 +213,7 @@ pub fn synthesize(
     settings: Settings<'_>,
     done: &mut dyn FnMut(Stage),
 ) -> Result<Synthesized, SynthError> {
-    let Settings { target, sweep, output_load, period } = settings;
+    let Settings { target, sweep, output_load, period, for_layout } = settings;
     if let Target::Luts(size) = target
         && !(3..=6).contains(&size)
     {
@@ -259,11 +263,18 @@ pub fn synthesize(
     let mut improvement = None;
     let timing = match target {
         Target::Cells(library) => {
+            if for_layout {
+                separate_outputs(&mut netlist, library).map_err(SynthError::Map)?;
+            }
             let mut conditions = Conditions { period, ..Conditions::new(library) };
             conditions.output_load = output_load.unwrap_or(conditions.output_load);
             improvement = improve(&mut netlist, library, conditions);
             done(Stage::Size);
-            analyze(&netlist, library, conditions)
+            let timing = analyze(&netlist, library, conditions);
+            if for_layout {
+                tie_constants(&mut netlist, library).map_err(SynthError::Map)?;
+            }
+            timing
         }
         _ => None,
     };

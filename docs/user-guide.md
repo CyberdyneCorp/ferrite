@@ -25,6 +25,7 @@ ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_
 | `--stats FILE` | Cell counts, area, depth, longest path and the time of each step, as JSON |
 | `--output-load PF` | Load of each output in picofarads, for the longest path. Default: four small inverters |
 | `--period NS` | Clock period that is enough, in nanoseconds. Default: as short as possible |
+| `--for-layout` | For placement and routing: no `assign` and no constants, but buffers and cells for them |
 | `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
 | `--no-sweep` | Does not look for equal logic. Faster, but the result is usually larger |
 | `--threads N` | Threads for simulation. Default: all, or fewer if they would need more than 1 GiB |
@@ -56,6 +57,19 @@ If a longer period is enough, `--period 5` saves area. Ferrite warns if it canno
 
 `--stats` lists every cell on the longest path. This is an estimate before placement, with the wire load of the library.
 All flip-flops count as if they used the same clock edge. Clocks get no buffers, as their trees come after placement.
+
+## Layout with LibreLane
+
+[LibreLane](https://github.com/librelane/librelane) turns a netlist into a chip layout. It takes Ferrite's netlist in place
+of its own synthesis:
+
+```sh
+ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' --for-layout -o cpu_mapped.v
+librelane config.json -e nl=cpu_mapped.v -S Yosys.Synthesis -S Checker.YosysUnmappedCells -S Checker.YosysSynthChecks
+```
+
+`python3 tools/librelane.py target/external/picorv32.v --top picorv32` does this in a container, and compares the layout with
+that from LibreLane's own synthesis. It downloads about 10 GB the first time.
 
 ## iCE40 FPGAs
 

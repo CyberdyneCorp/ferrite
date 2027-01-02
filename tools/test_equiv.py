@@ -1,10 +1,13 @@
 """Tests of the parts of equiv.py that do not need Yosys."""
 
+import json
+import pathlib
 import subprocess
+import tempfile
 import time
 import unittest
 
-from equiv import EQUAL, first_proof
+from equiv import EQUAL, first_proof, sabotage
 
 
 def shell(script):
@@ -30,6 +33,20 @@ class FirstProof(unittest.TestCase):
         commands = [shell(f"echo {EQUAL}; exit 1"), shell("exec sleep 9")]
         with self.assertRaises(subprocess.TimeoutExpired):
             first_proof(commands, 1)
+
+
+class Sabotage(unittest.TestCase):
+    def test_an_output_with_a_constant_from_a_cell_changes(self):
+        for pin, changed in (("LO", "1"), ("HI", "0")):
+            module = {"ports": {"y": {"direction": "output", "bits": [2]}},
+                      "netnames": {"y": {"bits": [2]}},
+                      "cells": {"t": {"type": "tie", "connections": {pin: [2]}}}}
+            with tempfile.TemporaryDirectory() as folder:
+                path = pathlib.Path(folder) / "netlist.json"
+                path.write_text(json.dumps({"modules": {"top": module}}))
+                sabotage(path)
+                after = json.loads(path.read_text())["modules"]["top"]
+            self.assertEqual(after["ports"]["y"]["bits"], [changed])
 
 
 if __name__ == "__main__":
