@@ -16,6 +16,9 @@ far; later ones are direction, not commitment.
 | **M7** Better circuits | Design space exploration, delay-aware restructuring, GPU-evaluated candidates | Beats Yosys/ABC on area or delay at equal runtime |
 | **M8** Huge designs | Partitioned, hierarchical and incremental synthesis | Multi-million-gate designs within stated memory bounds |
 
+M2 meets its goal for PicoRV32 and for a bank of multipliers, and stays open until the larger benchmark
+below confirms it.
+
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
 T1 depends on no other milestone and can start at any time. It will be a feature of the program that can

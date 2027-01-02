@@ -46,3 +46,15 @@ fn complete_case_with_unsized_numbers() {
                   always @* case (s) 0: y = 3; 1: y = 2; 2: y = 1; 3: y = 0; endcase endmodule";
     assert_eq!(output(source), "01");
 }
+
+/// Regression: a constant choice of an unknown value took the other value, and kept its logic.
+#[test]
+fn unknown_values_that_are_chosen_need_no_logic() {
+    let source = "module top(output y, input clk, input a);
+                  parameter WITH = 0; reg q, r; assign y = q ^ r;
+                  always @(posedge clk) begin
+                    q <= WITH ? a : 1'bx;
+                    if (a) r <= WITH ? 1'bx : 1'b1;
+                  end endmodule";
+    assert!(!output(source).contains('?'));
+}

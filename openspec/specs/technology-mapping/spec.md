@@ -1,0 +1,32 @@
+# technology-mapping Specification
+
+## Purpose
+
+Covers logic with LUTs or with the cells of a library.
+
+## Requirements
+
+### Requirement: LUT mapping
+The mapper SHALL cover the logic with LUTs of at most K inputs, for K from 3 to 6.
+
+#### Scenario: Input limit
+- **WHEN** a design is mapped with K = 4
+- **THEN** every LUT in the result SHALL have at most 4 inputs
+
+### Requirement: Standard-cell mapping
+The mapper SHALL map logic and flip-flops to cells of a given Liberty file, using only cells it describes and none marked `dont_use`.
+
+#### Scenario: sky130
+- **WHEN** PicoRV32 is mapped with the sky130 high-density Liberty file
+- **THEN** every instance in the result SHALL be a cell of that file
+
+#### Scenario: Insufficient library
+- **WHEN** the library has no flip-flop that can implement a register, even with added logic
+- **THEN** the mapper SHALL report an error that names the register and the missing kind of cell
+
+### Requirement: Shared cuts
+Both mappers SHALL use the same cut enumeration.
+
+#### Scenario: Same cuts
+- **WHEN** both mappers run on one AIG with the same cut limits
+- **THEN** they SHALL choose from identical cut sets

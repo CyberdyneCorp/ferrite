@@ -460,7 +460,9 @@ def compare(source, mapped, folder, promised, free, timeout):
     detail = f"{len(pairs)} points, {registers} register bits"
     if "Networks are equivalent" in answer:
         return True, [], detail
-    wrong = [pairs[int(at) % len(pairs)][0] for at in re.findall(r"\bpo0*(\d+)", answer)]
+    # Newer versions of ABC also list the values of all inputs and outputs.
+    differing = re.findall(r"^Output po0*(\d+): Value", answer, re.M)
+    wrong = [pairs[int(at) % len(pairs)][0] for at in differing]
     wrong = list(dict.fromkeys(wrong))
     if "NOT EQUIVALENT" in answer:
         shown = ", ".join(map(str, wrong[:8])) or answer.strip()[-500:]
