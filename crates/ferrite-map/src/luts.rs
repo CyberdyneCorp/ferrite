@@ -1,10 +1,10 @@
 //! Covers logic with LUTs: as shallow as possible, and then as small as possible at that depth.
 
-use ferrite_aig::{Adder, Aig, Lit, Network};
+use ferrite_aig::{Adder, Aig, Block, Lit, Network};
 use ferrite_ir::Direction;
 
 use crate::ice40;
-use crate::netlist::{Cell, CellKind, Control, Net, Netlist, NetlistPort};
+use crate::netlist::{Cell, CellKind, Control, Net, Netlist, NetlistPort, Primitive};
 use ferrite_cut::{Cut, CutSet};
 
 /// Rounds that choose by shared area, and then by what each node really adds.
@@ -63,6 +63,16 @@ pub(crate) fn count_fanouts(network: &Network) -> Vec<u32> {
     fanouts
 }
 
+/// When the inputs of the logic are ready. Blocks take about as long as a LUT.
+fn block_arrivals(network: &Network) -> Vec<u32> {
+    let mut arrival = vec![0; network.aig.len()];
+    let outputs = network.blocks.iter().flat_map(|block| &block.outputs);
+    for bit in outputs.flat_map(|(_, bits)| bits) {
+        arrival[bit.node() as usize] = LUT_DELAY;
+    }
+    arrival
+}
+
 struct Mapper<'a> {
     network: &'a Network,
     aig: &'a Aig,
@@ -86,7 +96,7 @@ impl<'a> Mapper<'a> {
             aig: &network.aig,
             cuts,
             choice: vec![0; count],
-            arrival: vec![0; count],
+            arrival: block_arrivals(network),
             required: vec![u32::MAX; count],
             flow: vec![0.0; count],
             uses: vec![0; count],
@@ -276,6 +286,7 @@ impl<'a> Writer<'a> {
         }
         self.add_adders();
         self.add_flops();
+        self.add_blocks();
         self.add_ports();
         let sinks = self.network.sinks();
         let arrival = sinks.map(|lit| self.mapper.arrival[lit.node() as usize]);
@@ -320,7 +331,10 @@ impl<'a> Writer<'a> {
         let outputs = self.network.ports.iter().filter(|p| p.direction == Direction::Output);
         let outputs = outputs.flat_map(|port| port.bits.iter().copied());
         let adders = self.network.aig.adders().iter().flat_map(|adder| adder.inputs);
-        outputs.chain(self.network.flops.iter().map(|flop| flop.data)).chain(adders)
+        outputs
+            .chain(self.network.flops.iter().map(|flop| flop.data))
+            .chain(adders)
+            .chain(self.network.blocks.iter().flat_map(Block::sinks))
     }
 
     fn net(&self, lit: Lit) -> Net {
@@ -386,6 +400,29 @@ impl<'a> Writer<'a> {
             };
             self.push("ff", kind);
             self.out.names.push((flop.name.clone(), output));
+        }
+    }
+
+    fn add_blocks(&mut self) {
+        for block in &self.network.blocks {
+            let nets = |pins: &[(&'static str, Vec<Lit>)]| {
+                let pins = pins.iter().map(|(name, bits)| {
+                    (*name, bits.iter().map(|&bit| self.net(bit)).collect::<Vec<_>>())
+                });
+                pins.collect::<Vec<_>>()
+            };
+            let (inputs, outputs) = (nets(&block.inputs), nets(&block.outputs));
+            for (output, bit, name) in &block.names {
+                self.out.names.push((name.clone(), outputs[*output as usize].1[*bit as usize]));
+            }
+            let kind = CellKind::Primitive(Primitive {
+                kind: block.kind.into(),
+                parameters: block.parameters.clone(),
+                attributes: block.attributes.clone(),
+                inputs,
+                outputs,
+            });
+            self.out.cells.push(Cell { name: block.name.clone(), kind });
         }
     }
 

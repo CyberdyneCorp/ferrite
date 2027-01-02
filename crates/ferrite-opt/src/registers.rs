@@ -143,11 +143,17 @@ impl<'a> Search<'a> {
     }
 }
 
-/// Drops flip-flops that no output depends on.
+/// Drops flip-flops and blocks that no output depends on.
 fn drop_unused(network: &mut Network) {
     let mut flops = vec![None; network.aig.len()];
     for (number, flop) in network.flops.iter().enumerate() {
         flops[flop.output.node() as usize] = Some(number);
+    }
+    let mut blocks = vec![None; network.aig.len()];
+    for (number, block) in network.blocks.iter().enumerate() {
+        for output in block.outputs.iter().flat_map(|(_, bits)| bits) {
+            blocks[output.node() as usize] = Some(number);
+        }
     }
     let mut used = vec![false; network.aig.len()];
     let outputs = network.ports.iter().filter(|port| port.direction == Direction::Output);
@@ -161,7 +167,14 @@ fn drop_unused(network: &mut Network) {
         if let Some(number) = flops[node as usize] {
             stack.extend(network.flops[number].inputs());
         }
+        if let Some(number) = blocks[node as usize] {
+            stack.extend(network.blocks[number].sinks());
+        }
         stack.extend(network.aig.adder_of(node).into_iter().flat_map(|adder| adder.inputs));
     }
     network.flops.retain(|flop| used[flop.output.node() as usize]);
+    network.blocks.retain(|block| {
+        let mut outputs = block.outputs.iter().flat_map(|(_, bits)| bits);
+        outputs.any(|output| used[output.node() as usize])
+    });
 }

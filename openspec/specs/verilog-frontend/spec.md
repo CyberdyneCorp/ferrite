@@ -45,3 +45,10 @@ The digits of a number with a base SHALL be accepted when a macro supplies them.
 #### Scenario: Macro as value
 - **WHEN** a source defines `VALUE` as `3` and uses ``32'd`VALUE``
 - **THEN** the number SHALL be 3 with 32 bits
+
+### Requirement: Attribute for reads that meet a write
+The frontend SHALL take the attribute `no_rw_check` on an array as the promise that any value will do for a read of an element that is written at the same moment.
+
+#### Scenario: Attribute on an array
+- **WHEN** an array with `(* no_rw_check *)` is read and written with one clock
+- **THEN** the netlist SHALL have no flip-flops that hold back the write

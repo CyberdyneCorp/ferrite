@@ -119,6 +119,7 @@ impl Parser<'_> {
                 variable,
                 supply: None,
                 data_type,
+                any_on_collision: false,
                 names,
             });
             items.push(Item { kind, span: start.to(self.last_span()) });

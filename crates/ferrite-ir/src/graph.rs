@@ -29,6 +29,11 @@ pub enum Op {
     Register(RegisterId),
     /// An input port of the module, by its number in the list of ports.
     Input(u32),
+    /// An output of a block, by the numbers of both.
+    Output {
+        block: u32,
+        output: u32,
+    },
     Not(Value),
     And(Value, Value),
     Or(Value, Value),
@@ -145,7 +150,7 @@ impl Graph {
     /// Calls `f` with every operand of a value.
     pub fn for_operands(&self, value: Value, mut f: impl FnMut(Value)) {
         match self.node(value).op {
-            Op::Constant(_) | Op::Wire(_) | Op::Register(_) | Op::Input(_) => {}
+            Op::Constant(_) | Op::Wire(_) | Op::Register(_) | Op::Input(_) | Op::Output { .. } => {}
             Op::Not(a)
             | Op::ReduceAnd(a)
             | Op::ReduceOr(a)
@@ -232,6 +237,19 @@ impl Graph {
     /// The output of a register.
     pub fn register(&mut self, register: RegisterId, width: u32) -> Value {
         self.add_node(Op::Register(register), width)
+    }
+
+    /// An output of a block.
+    pub fn output(&mut self, block: u32, output: u32, width: u32) -> Value {
+        self.add_node(Op::Output { block, output }, width)
+    }
+
+    /// Makes an operation without operands another one without operands, for everything that reads it.
+    pub(crate) fn replace_leaf(&mut self, value: Value, op: Op) {
+        let node = &mut self.nodes[value.0 as usize];
+        self.index.remove(node);
+        node.op = op;
+        self.index.insert(*node, value);
     }
 
     fn is_unknown(&self, value: Value) -> bool {
@@ -534,6 +552,14 @@ impl Graph {
             }
             if self.is_ones(when_true) {
                 return self.or(select, when_false);
+            }
+            if self.is_zero(when_true) {
+                let otherwise = self.not(select);
+                return self.and(otherwise, when_false);
+            }
+            if self.is_ones(when_false) {
+                let otherwise = self.not(select);
+                return self.or(otherwise, when_true);
             }
         }
         let width = self.width(when_true);

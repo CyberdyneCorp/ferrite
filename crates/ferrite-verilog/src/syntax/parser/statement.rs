@@ -17,14 +17,16 @@ impl Parser<'_> {
     }
 
     fn statement_inner(&mut self) -> Result<Stmt> {
-        let (full, parallel) = self.attributes()?;
+        let attributes = self.attributes()?;
         let start = self.span();
         self.skip_delay()?;
         let kind = match self.kind() {
             TokenKind::Punct(_) if self.take_punct(";") => StmtKind::Empty,
             TokenKind::Keyword(kw::BEGIN) => self.block()?,
             TokenKind::Keyword(kw::IF) => self.if_statement()?,
-            TokenKind::Keyword(kw::CASE | kw::CASEZ | kw::CASEX) => self.case(full, parallel)?,
+            TokenKind::Keyword(kw::CASE | kw::CASEZ | kw::CASEX) => {
+                self.case(attributes.full_case, attributes.parallel_case)?
+            }
             TokenKind::Keyword(kw::FOR) => self.for_loop()?,
             TokenKind::Keyword(kw::WHILE) => {
                 self.advance();

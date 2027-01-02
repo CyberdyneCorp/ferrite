@@ -30,7 +30,9 @@ pub use ferrite_verilog::{Compiled, Options, compile};
 
 use ferrite_aig::{LowerError, Network, Reads, Style, balance, lower};
 use ferrite_ir::infer_controls;
-use ferrite_map::{MapError, adapt_flops, adapt_to_ice40, map_cells, map_ice40, map_luts};
+use ferrite_map::{
+    MapError, adapt_flops, adapt_to_ice40, map_cells, map_ice40, map_luts, use_block_ram,
+};
 use ferrite_opt::{RewriteLimits, remove_registers, rewrite};
 use ferrite_sat::{Limits, sweep};
 
@@ -186,6 +188,9 @@ pub fn synthesize(
         return Err(SynthError::LutSize(size));
     }
     infer_controls(&mut module);
+    if matches!(target, Target::Ice40) {
+        use_block_ram(&mut module);
+    }
     let mut network = lower(&module, style_for(target)).map_err(SynthError::Lower)?;
     drop(module);
     match target {

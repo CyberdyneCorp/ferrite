@@ -193,8 +193,15 @@ impl Aig {
                 self.add_adder(adder.inputs.map(place))[0]
             }
             Some(adder) => Lit::new(map[adder.sum as usize].node() + 1),
-            None => self.add_input(),
+            None => self.add_late_input(from.level(node)),
         }
+    }
+
+    /// Adds an input that is ready after the time of some levels.
+    pub fn add_late_input(&mut self, level: u32) -> Lit {
+        let input = self.add_input();
+        self.levels[input.node() as usize] = level;
+        input
     }
 
     /// Adds an input.

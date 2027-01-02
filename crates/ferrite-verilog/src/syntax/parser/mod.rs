@@ -40,6 +40,17 @@ pub(crate) fn parse(
     modules
 }
 
+/// The attributes that change what a design means.
+#[derive(Clone, Copy, Debug, Default)]
+struct Attributes {
+    /// One arm of the case always matches.
+    full_case: bool,
+    /// At most one arm of the case matches.
+    parallel_case: bool,
+    /// Reading an element of an array while it is written may give any value.
+    no_rw_check: bool,
+}
+
 struct Parser<'a> {
     tokens: &'a [Token],
     at: usize,
@@ -179,15 +190,19 @@ impl Parser<'_> {
         }
     }
 
-    /// Skips `(* ... *)`. Returns whether it has `full_case` and `parallel_case`.
-    fn attributes(&mut self) -> Result<(bool, bool)> {
-        let (mut full, mut parallel) = (false, false);
+    /// Skips `(* ... *)`, and returns which of the attributes with a meaning it has.
+    fn attributes(&mut self) -> Result<Attributes> {
+        let mut found = Attributes::default();
         while self.is_punct(0, "(") && self.is_punct(1, "*") && !self.is_punct(2, ")") {
             self.advance();
             while !(self.is_punct(0, "*") && self.is_punct(1, ")")) {
                 if let TokenKind::Name(name) = self.kind() {
-                    full |= self.names.name(name) == "full_case";
-                    parallel |= self.names.name(name) == "parallel_case";
+                    match self.names.name(name) {
+                        "full_case" => found.full_case = true,
+                        "parallel_case" => found.parallel_case = true,
+                        "no_rw_check" => found.no_rw_check = true,
+                        _ => {}
+                    }
                 }
                 if matches!(self.kind(), TokenKind::End) {
                     return self.unexpected("`*)`");
@@ -197,6 +212,6 @@ impl Parser<'_> {
             self.advance();
             self.advance();
         }
-        Ok((full, parallel))
+        Ok(found)
     }
 }

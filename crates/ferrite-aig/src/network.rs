@@ -67,6 +67,32 @@ impl Flop {
     }
 }
 
+/// A cell of the target that the logic does not look into. Its outputs change only with a clock.
+#[derive(Clone, Debug)]
+pub struct Block {
+    /// Type of the cell.
+    pub kind: &'static str,
+    /// Name of the cell.
+    pub name: String,
+    /// Names of the parameters with their bits, the most significant first.
+    pub parameters: Vec<(&'static str, String)>,
+    /// Notes for other tools, by name.
+    pub attributes: Vec<(&'static str, String)>,
+    /// Names of the inputs with their bits.
+    pub inputs: Vec<(&'static str, Vec<Lit>)>,
+    /// Names of the outputs with their bits, which are inputs of the logic.
+    pub outputs: Vec<(&'static str, Vec<Lit>)>,
+    /// Names for bits of the outputs, each with the number of the output and the bit.
+    pub names: Vec<(u32, u32, String)>,
+}
+
+impl Block {
+    /// Every literal that the cell reads.
+    pub fn sinks(&self) -> impl Iterator<Item = Lit> + '_ {
+        self.inputs.iter().flat_map(|(_, bits)| bits.iter().copied())
+    }
+}
+
 /// Logic with its ports and flip-flops.
 #[derive(Clone, Debug, Default)]
 pub struct Network {
@@ -78,14 +104,17 @@ pub struct Network {
     pub ports: Vec<NetworkPort>,
     /// Flip-flops.
     pub flops: Vec<Flop>,
+    /// Other cells of the target.
+    pub blocks: Vec<Block>,
 }
 
 impl Network {
-    /// Every literal that leaves the logic, through output ports and into flip-flops.
+    /// Every literal that leaves the logic, through output ports and into flip-flops and blocks.
     pub fn sinks(&self) -> impl Iterator<Item = Lit> + '_ {
         let outputs = self.ports.iter().filter(|port| port.direction == Direction::Output);
         let outputs = outputs.flat_map(|port| port.bits.iter().copied());
-        outputs.chain(self.flops.iter().flat_map(Flop::inputs))
+        let blocks = self.blocks.iter().flat_map(Block::sinks);
+        outputs.chain(self.flops.iter().flat_map(Flop::inputs)).chain(blocks)
     }
 
     /// The same design with other logic. `map` has the place of each old node in the new logic.
@@ -100,7 +129,14 @@ impl Network {
             flop.output = translate(flop.output);
             flop.map_inputs(translate);
         }
-        Self { name: self.name.clone(), aig, ports, flops }
+        let mut blocks = self.blocks.clone();
+        for block in &mut blocks {
+            let pins = block.inputs.iter_mut().chain(&mut block.outputs);
+            for bit in pins.flat_map(|(_, bits)| bits) {
+                *bit = translate(*bit);
+            }
+        }
+        Self { name: self.name.clone(), aig, ports, flops, blocks }
     }
 
     /// Number of gates on the longest path.

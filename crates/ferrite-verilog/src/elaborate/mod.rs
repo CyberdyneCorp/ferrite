@@ -88,6 +88,8 @@ struct Variable {
     drives: Vec<Drive>,
     /// Value at power-on.
     initial: Option<Bits>,
+    /// Whether reading an element of an array while it is written may give any value.
+    any_on_collision: bool,
     /// Whether anything depends on its value outside of the procedure that assigns it.
     read: bool,
     /// Bits that keep their value in some case, with the place of the procedure.

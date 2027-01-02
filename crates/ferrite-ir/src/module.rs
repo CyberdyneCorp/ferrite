@@ -1,6 +1,6 @@
 //! A flat module: ports, wires, registers and the operations between them.
 
-use crate::{Bits, Graph, Value};
+use crate::{Array, Bits, Graph, Op, Value};
 
 /// A [`Wire`] of a [`Module`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -103,6 +103,40 @@ impl Register {
     pub fn width(&self) -> u32 {
         self.names.len() as u32
     }
+
+    /// Everything that the register reads besides its data.
+    pub fn controls(&self) -> impl Iterator<Item = Value> + '_ {
+        let resets = [
+            self.async_reset.as_ref().map(|reset| reset.active),
+            self.sync_reset.as_ref().map(|reset| reset.active),
+        ];
+        [Some(self.clock), self.enable].into_iter().chain(resets).flatten()
+    }
+
+    /// Whether the register only stores data at the rising edge, with no reset and no value at power-on.
+    pub(crate) fn only_stores(&self) -> bool {
+        let known = self.initial.as_ref().is_some_and(|bits| !bits.is_all_unknown());
+        !self.falling && !known && self.async_reset.is_none() && self.sync_reset.is_none()
+    }
+}
+
+/// A cell of the target, which the logic does not look into. Its outputs change only with a clock.
+#[derive(Clone, Debug)]
+pub struct Block {
+    /// Type of the cell.
+    pub kind: &'static str,
+    /// Name of the cell.
+    pub name: String,
+    /// Names of the parameters with their bits, the most significant first.
+    pub parameters: Vec<(&'static str, String)>,
+    /// Notes for other tools, by name.
+    pub attributes: Vec<(&'static str, String)>,
+    /// Names of the inputs with their values.
+    pub inputs: Vec<(&'static str, Value)>,
+    /// Names of the outputs with their widths.
+    pub outputs: Vec<(&'static str, u32)>,
+    /// Names for bits of the outputs, each with the number of the output and the bit.
+    pub names: Vec<(u32, u32, String)>,
 }
 
 /// A design without hierarchy.
@@ -116,6 +150,41 @@ pub struct Module {
     pub wires: Vec<Wire>,
     /// Flip-flops.
     pub registers: Vec<Register>,
+    /// Arrays, for which there are registers too.
+    pub arrays: Vec<Array>,
+    /// Cells of the target.
+    pub blocks: Vec<Block>,
     /// Operations.
     pub graph: Graph,
+}
+
+impl Module {
+    /// What drives a value, behind wires that only pass it on. Stops at a wire for which `stop` is true.
+    pub(crate) fn behind_wires(&self, mut value: Value, stop: impl Fn(WireId) -> bool) -> Value {
+        // Wires may form a loop, which another pass reports.
+        for _ in 0..self.wires.len() {
+            let Op::Wire(wire) = self.graph.node(value).op else { break };
+            if stop(wire) {
+                break;
+            }
+            let wire = &self.wires[wire.0 as usize];
+            match wire.drivers[..] {
+                [Driver { lo: 0, value: driver }] if self.graph.width(driver) == wire.width => {
+                    value = driver;
+                }
+                _ => break,
+            }
+        }
+        value
+    }
+
+    /// Gives the output of a register another value. The register is no longer in use then.
+    pub fn replace_register(&mut self, id: RegisterId, value: Value) {
+        let wire = WireId(self.wires.len() as u32);
+        let width = self.graph.width(value);
+        let name = format!("{}$value", self.registers[id.0 as usize].names[0]);
+        self.wires.push(Wire { name, width, drivers: vec![Driver { lo: 0, value }] });
+        let output = self.graph.register(id, width);
+        self.graph.replace_leaf(output, Op::Wire(wire));
+    }
 }

@@ -49,14 +49,26 @@ The ratio of the times depends on the load of the machine, and varies by about a
 ## After placement and routing
 
 `just place` places and routes PicoRV32 on an iCE40 HX8K with nextpnr, and takes the median of five starts. Here
-Yosys is version 0.72 with `synth_ice40`, and uses no block RAM, as Ferrite has none yet.
+Yosys is version 0.72 with `synth_ice40`, and uses no block RAM, as Ferrite cannot
+use it for PicoRV32's registers yet.
 
 | | Logic cells | Clock | Slowest and fastest |
 | --- | --- | --- | --- |
-| Ferrite | 4609 | 75.7 MHz | 75.2 to 79.3 |
+| Ferrite | 4609 | 76.7 MHz | 74.7 to 77.6 |
 | Ferrite, without carry chains | 4918 | 73.9 MHz | 71.5 to 77.0 |
 | Yosys | 4885 | 61.4 MHz | 60.0 to 65.1 |
 | Yosys, without carry chains | 5052 | 39.9 MHz | 38.9 to 40.3 |
+
+Memories in block RAM, where both use it. A write that may meet a read waits for a cycle in both:
+
+| | Ferrite | Yosys |
+| --- | --- | --- |
+| `tools/fpga/ram.v`, 2048 words of 16 bits | 75 logic cells, 8 block RAMs, 282 MHz | 75, 8, 229 MHz |
+| `tests/designs/ram_ports.v` | 159 logic cells, 7 block RAMs, 301 MHz | 142, 7, 233 MHz |
+
+Small designs like these depend much on the placement: with other names for the signals of `ram.v`, Yosys reaches
+283 MHz, and Ferrite the same 282 MHz. So these clocks do
+not show that either is faster.
 
 ## Registers and rewriting
 

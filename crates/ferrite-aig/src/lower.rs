@@ -13,7 +13,7 @@ use crate::arithmetic::{Columns, Comparison, divide, less};
 use crate::choices::{Chains, Part, Step, choose};
 use crate::sums::{Choice, Sums, Term};
 use crate::words::{Reads, Shift, insert, select, shift};
-use crate::{Adder, Aig, Flop, Lit, Network, NetworkPort};
+use crate::{Adder, Aig, Block, Flop, Lit, Network, NetworkPort};
 
 /// Why a module has no logic.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +83,11 @@ enum Source {
     Port { port: u32, bit: u32 },
     Register { register: u32, bit: u32 },
     Wire { wire: u32, bit: u32 },
+    Block { block: u32, output: u32, bit: u32 },
 }
+
+/// Levels of logic that a block takes as long as after its clock.
+const BLOCK_LEVEL: u32 = 2;
 
 struct Draft<'a> {
     module: &'a Module,
@@ -157,6 +161,9 @@ impl<'a> Draft<'a> {
                 self.add_inputs(node.width, |bit| Source::Register { register: register.0, bit })
             }
             Op::Input(port) => self.add_inputs(node.width, |bit| Source::Port { port, bit }),
+            Op::Output { block, output } => {
+                self.add_inputs(node.width, |bit| Source::Block { block, output, bit })
+            }
             Op::Not(a) => self.word(a).iter().map(|&bit| !bit).collect(),
             Op::And(a, b) => self.bitwise(a, b, Aig::and),
             Op::Or(a, b) => self.bitwise(a, b, Aig::or),
@@ -397,6 +404,10 @@ fn count_uses(module: &Module) -> Vec<u32> {
                 stack.extend(register.async_reset.iter().map(|reset| reset.active));
                 stack.extend(register.sync_reset.iter().map(|reset| reset.active));
             }
+            Op::Output { block, .. } => {
+                let block = &module.blocks[block as usize];
+                stack.extend(block.inputs.iter().map(|(_, value)| *value));
+            }
             _ => {}
         }
     }
@@ -418,6 +429,8 @@ struct Resolver<'a> {
     out: Network,
     /// Registers of the draft in use, as register and bit, in the order of `out.flops`.
     flops: Vec<(u32, u32)>,
+    /// Blocks of the module in use, in the order of `out.blocks`.
+    blocks: Vec<u32>,
 }
 
 impl<'a> Resolver<'a> {
@@ -431,7 +444,7 @@ impl<'a> Resolver<'a> {
         done[0] = Some(Lit::FALSE);
         let pending = vec![false; draft.aig.len()];
         let out = Network { name: draft.module.name.clone(), ..Network::default() };
-        Self { draft, input_index, done, pending, out, flops: Vec::new() }
+        Self { draft, input_index, done, pending, out, flops: Vec::new(), blocks: Vec::new() }
     }
 
     fn run(mut self) -> Result<Network, LowerError> {
@@ -445,10 +458,15 @@ impl<'a> Resolver<'a> {
             self.out.ports[index].bits = bits?;
         }
         // New flip-flops join the list while the inputs of earlier ones are resolved.
-        let mut next = 0;
-        while next < self.flops.len() {
-            self.finish_flop(next)?;
-            next += 1;
+        let (mut flop, mut block) = (0, 0);
+        while flop < self.flops.len() || block < self.blocks.len() {
+            if flop < self.flops.len() {
+                self.finish_flop(flop)?;
+                flop += 1;
+            } else {
+                self.finish_block(block)?;
+                block += 1;
+            }
         }
         Ok(self.out)
     }
@@ -541,6 +559,7 @@ impl<'a> Resolver<'a> {
             match draft.sources[self.input_index[node as usize] as usize] {
                 Source::Port { port, bit } => self.out.ports[port as usize].bits[bit as usize],
                 Source::Register { register, bit } => self.add_flop(register, bit),
+                Source::Block { block, output, bit } => self.block_output(block, output, bit),
                 Source::Wire { wire, bit } => {
                     let driver = draft.wires[wire as usize][bit as usize];
                     match self.known(driver) {
@@ -552,6 +571,40 @@ impl<'a> Resolver<'a> {
         };
         self.done[node as usize] = Some(result);
         Vec::new()
+    }
+
+    /// A bit that a block gives. The first one brings the block into the design.
+    fn block_output(&mut self, block: u32, output: u32, bit: u32) -> Lit {
+        let place = self.blocks.iter().position(|&known| known == block).unwrap_or_else(|| {
+            let source = &self.draft.module.blocks[block as usize];
+            let aig = &mut self.out.aig;
+            let outputs = source.outputs.iter().map(|&(name, width)| {
+                (name, (0..width).map(|_| aig.add_late_input(BLOCK_LEVEL)).collect())
+            });
+            let outputs = outputs.collect();
+            self.out.blocks.push(Block {
+                kind: source.kind,
+                name: source.name.clone(),
+                parameters: source.parameters.clone(),
+                attributes: source.attributes.clone(),
+                inputs: Vec::new(),
+                outputs,
+                names: source.names.clone(),
+            });
+            self.blocks.push(block);
+            self.blocks.len() - 1
+        });
+        self.out.blocks[place].outputs[output as usize].1[bit as usize]
+    }
+
+    fn finish_block(&mut self, index: usize) -> Result<(), LowerError> {
+        let source = &self.draft.module.blocks[self.blocks[index] as usize];
+        for &(name, value) in &source.inputs {
+            let bits = self.draft.word(value);
+            let bits: Result<_, _> = bits.iter().map(|&bit| self.settle(bit)).collect();
+            self.out.blocks[index].inputs.push((name, bits?));
+        }
+        Ok(())
     }
 
     /// Adds an adder, or returns an input that it still needs.

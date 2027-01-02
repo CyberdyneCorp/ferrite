@@ -75,3 +75,84 @@ fn unused_bits_of_a_sum_take_no_cells() {
     let counts = count_cells(&build(source));
     assert_eq!((counts["SB_LUT4"], counts["SB_CARRY"]), (4, 3));
 }
+
+const PORTS: &str = "input c, we, re, input [1:0] lanes, input [8:0] wa, ra, input [15:0] d";
+
+/// Number of block RAMs and flip-flops of a module with the ports above.
+fn memory_cells(output: &str, body: &str) -> (usize, usize) {
+    let source = format!("module top({PORTS}, output reg {output}); {body} endmodule");
+    let cells = count_cells(&build(&source));
+    let count =
+        |kind: &str| cells.iter().filter(|(name, _)| name.starts_with(kind)).map(|c| *c.1).sum();
+    (count("SB_RAM40_4K"), count("SB_DFF"))
+}
+
+#[test]
+fn memories_use_block_ram() {
+    // A write that waits needs 1 + 8 + 9 bits, and the read 1 + 8.
+    let plain =
+        "reg [7:0] m [0:511]; always @(posedge c) begin if (we) m[wa] <= d; q <= m[ra]; end";
+    assert_eq!(memory_cells("[7:0] q", plain), (1, 27));
+    // Nothing waits if a write never meets a read, or if its result does not matter.
+    let apart = "reg [7:0] m [0:511]; always @(posedge c) if (we) m[wa] <= d; else q <= m[wa];";
+    assert_eq!(memory_cells("[7:0] q", apart), (1, 0));
+    let any = format!("(* no_rw_check *) {plain}");
+    assert_eq!(memory_cells("[7:0] q", &any), (1, 0));
+    let wire = "reg [7:0] m [0:511]; wire [7:0] r = m[wa];
+                always @(posedge c) if (we) m[wa] <= d; else q <= r;";
+    assert_eq!(memory_cells("[7:0] q", wire), (1, 0));
+    let rom =
+        "reg [7:0] m [0:511]; integer i; initial for (i = 0; i < 512; i = i + 1) m[i] = i * 3;
+               always @(posedge c) q <= m[ra];";
+    assert_eq!(memory_cells("[7:0] q", rom), (1, 0));
+    let wide = "(* no_rw_check *) reg [15:0] m [0:511];
+                always @(posedge c) begin if (we) m[wa] <= d; q <= m[ra]; end";
+    assert_eq!(memory_cells("[15:0] q", wide), (2, 0));
+}
+
+/// What a block RAM cannot do stays in flip-flops.
+#[test]
+fn other_memories_stay_registers() {
+    for (body, flops) in [
+        // Read at any time.
+        (
+            "reg [7:0] m [0:63]; always @(posedge c) if (we) m[wa[5:0]] <= d; always @* q = m[ra[5:0]];",
+            512,
+        ),
+        // The result has a reset.
+        (
+            "reg [7:0] m [0:63]; always @(posedge c) begin if (we) m[wa[5:0]] <= d;
+          if (re) q <= 0; else q <= m[ra[5:0]]; end",
+            520,
+        ),
+        // Two elements are written at once.
+        (
+            "reg [7:0] m [0:63]; always @(posedge c) begin if (we) m[wa[5:0]] <= d;
+          if (re) m[ra[5:0]] <= d; q <= m[ra[5:0]]; end",
+            520,
+        ),
+        // Too small to be worth a cell.
+        (
+            "reg [7:0] m [0:15]; always @(posedge c) begin if (we) m[wa[3:0]] <= d; q <= m[ra[3:0]]; end",
+            136,
+        ),
+    ] {
+        assert_eq!(memory_cells("[7:0] q", body), (0, flops), "{body}");
+    }
+}
+
+/// Two names of one clock do not make the ports independent.
+#[test]
+fn clocks_are_compared_behind_names() {
+    let source =
+        "module ports(input a, b, we, input [5:0] wa, ra, input [7:0] d, output reg [7:0] q);
+                      reg [7:0] m [0:63];
+                      always @(posedge a) if (we) m[wa] <= d;
+                      always @(posedge b) q <= m[ra];
+                  endmodule
+                  module top(input c, we, input [5:0] wa, ra, input [7:0] d, output [7:0] q);
+                      ports p(c, c, we, wa, ra, d, q);
+                  endmodule";
+    let netlist = build(source);
+    assert!(netlist.names.iter().any(|(name, _)| name == "p.q[0]$forward"), "{:?}", netlist.names);
+}

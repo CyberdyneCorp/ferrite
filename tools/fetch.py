@@ -20,7 +20,7 @@ FILES = {
     ),
 }
 
-# The core of biRISC-V without its caches, which need block RAM. It is large, so only its own recipe
+# The core of biRISC-V without its caches. It is large, so only its own recipe
 # asks for it.
 BIRISCV = ("https://raw.githubusercontent.com/ultraembedded/biriscv/"
            "6af9c4be5a0807d368eaad5e49af52322e31d073/src/core/")

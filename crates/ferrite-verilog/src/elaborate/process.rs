@@ -1,7 +1,7 @@
 //! Procedures and continuous assignments.
 
 use ferrite_base::Span;
-use ferrite_ir::{AsyncReset, Bits, Register, Value};
+use ferrite_ir::{Array, AsyncReset, Bits, Register, Value, WireId};
 use rustc_hash::FxHashMap;
 
 use super::access::{Place, Root};
@@ -384,9 +384,19 @@ impl<'a> Elaborator<'a> {
         next: Value,
         reset: Option<Value>,
     ) -> Result<()> {
+        let all = self.wire(variable);
         let info = &self.variables[variable];
         let (total, step) = (info.total, info.width);
-        let all = self.wire(variable);
+        let simple = control.reset.is_none() && !control.falling;
+        if simple && !info.dimensions.is_empty() && bits.runs(total, total) == [(0, total)] {
+            self.out.arrays.push(Array {
+                wire: WireId(variable as u32),
+                width: step,
+                write: Some((control.clock, next)),
+                initial: None,
+                any_on_collision: info.any_on_collision,
+            });
+        }
         for (lo, width) in bits.runs(total, step) {
             let graph = &mut self.out.graph;
             let hold = graph.slice(all, lo, width);
