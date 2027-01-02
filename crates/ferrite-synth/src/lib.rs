@@ -4,14 +4,14 @@
 //! as WebAssembly. Progress and time are the business of the caller, see [`synthesize`].
 //!
 //! ```
-//! use ferrite_synth::{Options, Target, compile, synthesize, write_json};
+//! use ferrite_synth::{Options, Settings, Target, compile, synthesize, write_json};
 //!
 //! let source = "module top(input a, b, output y); assign y = a ^ b; endmodule";
 //! let files = vec![("top.v".to_owned(), source.to_owned())];
 //! let options = Options { top: None, defines: &[], include: &|_| None };
 //! let compiled = compile(files, &options);
 //! let module = compiled.module.expect("the source has no errors");
-//! let result = synthesize(module, &Target::Luts(4), &mut |_| {})?;
+//! let result = synthesize(module, Settings::new(Target::Luts(4)), &mut |_| {})?;
 //! assert_eq!(result.netlist.cells.len(), 1);
 //! assert!(write_json(&result.netlist).contains("$lut"));
 //! # Ok::<(), ferrite_synth::SynthError>(())
@@ -25,11 +25,13 @@ pub use ferrite_export::{VerilogError, write_json, write_verilog};
 pub use ferrite_ir::Module;
 pub use ferrite_liberty::{LibertyError, Library};
 pub use ferrite_map::{Cell, CellKind, Net, Netlist};
+pub use ferrite_sim::{CpuSimulator, LevelGraph, MAX_BATCHES, Signature, Simulator};
 pub use ferrite_verilog::{Compiled, Options, compile};
 
-use ferrite_aig::{LowerError, balance, lower};
+use ferrite_aig::{LowerError, Network, balance, lower};
 use ferrite_ir::infer_controls;
 use ferrite_map::{MapError, adapt_flops, map_cells, map_luts};
+use ferrite_sat::{Limits, sweep};
 
 /// Cuts kept for each node. More take longer and rarely help.
 const MAX_CUTS: usize = 12;
@@ -43,6 +45,40 @@ pub enum Target<'a> {
     Cells(&'a Library),
 }
 
+/// Batches of patterns that find candidates for merging, if nothing else is asked for.
+pub const DEFAULT_BATCHES: u32 = 8;
+
+/// How to build a design.
+#[derive(Debug)]
+pub struct Settings<'a> {
+    /// What to build it from.
+    pub target: Target<'a>,
+    /// How to find logic that occurs twice in different forms, or `None` to skip this.
+    pub sweep: Option<SweepSettings<'a>>,
+}
+
+/// How to find equal logic.
+pub struct SweepSettings<'a> {
+    /// What simulates the design. The choice changes the time and never the result.
+    pub simulator: &'a mut dyn Simulator,
+    /// Batches of 2048 patterns. With more, fewer proofs are tried in vain.
+    pub batches: u32,
+}
+
+impl fmt::Debug for SweepSettings<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SweepSettings").field("batches", &self.batches).finish_non_exhaustive()
+    }
+}
+
+impl<'a> Settings<'a> {
+    /// A target, without the search for equal logic.
+    #[must_use]
+    pub fn new(target: Target<'a>) -> Self {
+        Self { target, sweep: None }
+    }
+}
+
 /// Why synthesis failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SynthError {
@@ -52,12 +88,15 @@ pub enum SynthError {
     Map(MapError),
     /// The number of inputs of a LUT is not from 3 to 6.
     LutSize(usize),
+    /// The device that simulates failed.
+    Simulator(String),
 }
 
 impl fmt::Display for SynthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Lower(error) => error.fmt(f),
+            Self::Simulator(message) => write!(f, "simulation failed: {message}"),
             Self::Map(error) => error.fmt(f),
             Self::LutSize(size) => {
                 write!(f, "LUTs with {size} inputs are not supported, only 3 to 6")
@@ -79,6 +118,19 @@ pub struct Synthesized {
     pub and_depth: u32,
     /// Registers with an initial value that the cells of the library cannot have.
     pub lost_initial_values: usize,
+    /// What the search for equal logic did, if it ran.
+    pub sweep: Option<SweepReport>,
+}
+
+/// What the search for equal logic did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Nodes that were merged into others.
+    pub merged: usize,
+    /// Candidates that turned out to be different.
+    pub different: usize,
+    /// Candidates without an answer within the limit.
+    pub undecided: usize,
 }
 
 /// Steps of [`synthesize`].
@@ -86,6 +138,10 @@ pub struct Synthesized {
 pub enum Stage {
     /// From words to bits.
     Lower,
+    /// Simulation of all nodes.
+    Simulate,
+    /// Merging of equal nodes.
+    Sweep,
     /// Restructuring.
     Optimize,
     /// To LUTs or cells.
@@ -98,6 +154,8 @@ impl Stage {
     pub fn name(self) -> &'static str {
         match self {
             Self::Lower => "lower",
+            Self::Simulate => "simulate",
+            Self::Sweep => "sweep",
             Self::Optimize => "optimize",
             Self::Map => "map",
         }
@@ -108,13 +166,15 @@ impl Stage {
 ///
 /// # Errors
 ///
-/// When the design has a combinational loop, or needs a cell that the library lacks.
+/// When the design has a combinational loop, needs a cell that the library lacks, or the simulator
+/// fails.
 pub fn synthesize(
     mut module: Module,
-    target: &Target<'_>,
+    settings: Settings<'_>,
     done: &mut dyn FnMut(Stage),
 ) -> Result<Synthesized, SynthError> {
-    if let Target::Luts(size) = *target
+    let Settings { target, sweep } = settings;
+    if let Target::Luts(size) = target
         && !(3..=6).contains(&size)
     {
         return Err(SynthError::LutSize(size));
@@ -126,10 +186,14 @@ pub fn synthesize(
         adapt_flops(&mut network, library);
     }
     done(Stage::Lower);
+    let report = match sweep {
+        Some(settings) => Some(merge_equal(&mut network, settings, done)?),
+        None => None,
+    };
     let network = balance(&network);
     done(Stage::Optimize);
     let (netlist, lost_initial_values) = match target {
-        Target::Luts(size) => (map_luts(&network, *size, MAX_CUTS), 0),
+        Target::Luts(size) => (map_luts(&network, size, MAX_CUTS), 0),
         Target::Cells(library) => {
             let lost = network.flops.iter().filter(|flop| flop.initial.is_some()).count();
             (map_cells(&network, library, MAX_CUTS).map_err(SynthError::Map)?, lost)
@@ -141,7 +205,23 @@ pub fn synthesize(
         ands: network.aig.and_count(),
         and_depth: network.depth(),
         lost_initial_values,
+        sweep: report,
     })
+}
+
+fn merge_equal(
+    network: &mut Network,
+    settings: SweepSettings<'_>,
+    done: &mut dyn FnMut(Stage),
+) -> Result<SweepReport, SynthError> {
+    let graph = LevelGraph::new(&network.aig);
+    let signatures = settings.simulator.signatures(&graph, settings.batches);
+    let signatures = signatures.map_err(SynthError::Simulator)?;
+    done(Stage::Simulate);
+    let swept = sweep(network, &signatures, Limits::default());
+    *network = swept.network;
+    done(Stage::Sweep);
+    Ok(SweepReport { merged: swept.merged, different: swept.different, undecided: swept.undecided })
 }
 
 /// Number of cells of each type.

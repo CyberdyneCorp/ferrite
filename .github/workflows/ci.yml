@@ -29,6 +29,19 @@ jobs:
       - run: rustup toolchain install 1.88.0 --profile minimal
       - run: cargo +1.88.0 check --workspace --all-targets
 
+  # Mesa's software device stands in for a GPU.
+  gpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo +stable test -p ferrite-gpu -p ferrite-cli
+        env:
+          FERRITE_REQUIRE_GPU: 1
+      - run: cargo +stable test -p ferrite-cli --no-default-features
+      - run: "! cargo +stable tree -p ferrite-cli --no-default-features -e normal | grep wgpu"
+
   specs:
     runs-on: ubuntu-latest
     steps:

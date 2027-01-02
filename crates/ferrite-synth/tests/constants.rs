@@ -2,14 +2,15 @@
 
 #![allow(clippy::expect_used, reason = "a failure is the result of the test")]
 
-use ferrite_synth::{Net, Options, Target, compile, synthesize};
+use ferrite_synth::{Net, Options, Settings, Target, compile, synthesize};
 
 /// The value of the only output, with the highest bit first.
 fn output(source: &str) -> String {
     let files = vec![("test.v".to_owned(), source.to_owned())];
     let compiled = compile(files, &Options { top: None, defines: &[], include: &|_| None });
     let module = compiled.module.expect("the source has no errors");
-    let result = synthesize(module, &Target::Luts(4), &mut |_| {}).expect("the design is valid");
+    let result = synthesize(module, Settings::new(Target::Luts(4)), &mut |_| {})
+        .expect("the design is valid");
     let port = &result.netlist.ports[0];
     let digit = |net: &Net| match net {
         Net::Constant(bit) => char::from(b'0' + u8::from(*bit)),

@@ -1,25 +1,72 @@
 # Performance
 
 Measured on 2027-01-01 with `tools/bench.py`: Intel Core i9-12900H, Yosys 0.52 with its ABC. The tools
-ran in turns on one core, and the fastest run counts. Another build kept the machine busy meanwhile,
-so absolute times are too high for both tools. The same runs took Ferrite about 0.027 s and Yosys 1.4 s
-on PicoRV32 with LUT4 when the machine was less busy. Yosys measured the results of both tools.
+ran in turns on one core, and the fastest run counts. Other programs kept the machine busy meanwhile,
+so absolute times are too high for both tools. Yosys measured the results of both tools.
 
 | Design and target | | Ferrite | Yosys and ABC | |
 | --- | --- | --- | --- | --- |
-| PicoRV32, LUT4 | Time | 0.048 s | 4.17 s | 87 times as fast |
-| | Memory | 16 MB | 54 MB | |
-| | LUTs | 4013 | 3904 | **3 % worse** |
+| PicoRV32, LUT4 | Time | 0.038 s | 1.38 s | 36 times as fast |
+| | Memory | 17 MB | 55 MB | |
+| | LUTs | 3956 | 3904 | **1.3 % worse** |
 | | Depth | 10 | 10 | equal |
-| PicoRV32, sky130 | Time | 0.153 s | 4.05 s | 27 times as fast |
-| | Memory | 18 MB | 58 MB | |
-| | Area | 87 170 µm² | 77 185 µm² | **13 % worse** |
-| 16 multipliers of 32 bits, LUT4 | Time | 0.476 s | 11.05 s | 23 times as fast |
-| | Memory | 75 MB | 386 MB | |
+| PicoRV32, sky130 | Time | 0.093 s | 2.14 s | 23 times as fast |
+| | Memory | 19 MB | 62 MB | |
+| | Area | 86 651 µm² | 77 185 µm² | **12 % worse** |
+| 16 multipliers of 32 bits, LUT4 | Time | 0.395 s | 5.14 s | 13 times as fast |
+| | Memory | 79 MB | 387 MB | |
 | | LUTs | 43 952 | 46 352 | 5 % better |
 | | Depth | 16 | 17 | better |
 
-The ratio of the times depends on the load of the machine: runs on PicoRV32 with LUT4 gave 53 to 94.
+The ratio of the times depends on the load of the machine, and varies by about a factor of two.
+
+## Merging equal logic
+
+Ferrite simulates all nodes with 16 384 patterns, and a SAT solver proves which of the candidates are
+equal. On one core, the fastest of 15 runs each:
+
+| Design and target | Without | With | Size without | Size with |
+| --- | --- | --- | --- | --- |
+| PicoRV32, LUT4 | 32 ms | 56 ms | 5740 cells | 5683 cells |
+| PicoRV32, LUT6 | 48 ms | 72 ms | 3934 cells | 3905 cells |
+| PicoRV32, sky130 | 114 ms | 135 ms | 87 170 µm² | 86 651 µm² |
+| 16 multipliers, LUT4 | 370 ms | 570 ms | 44 976 cells | 44 976 cells |
+
+The gain is about 1 % on PicoRV32 and nothing on multipliers, whose proofs are too hard and end at
+their limit. `--no-sweep` saves the time. ABC gains as little from the same step alone.
+
+Results vary with the design. The divider among the test designs shrinks from 302 to 137 LUTs, and from
+depth 20 to 16. The multiplier grows from 163 to 169, but its depth falls from 6 to 5.
+
+The worst case known is thousands of address decoders, whose outputs random patterns almost never set:
+4000 of them (`tools/decoders.py shared 4000`) take 2 s instead of 0.7 s. The time grows in proportion to
+the design, as the number of extra simulations is bounded.
+
+## When a GPU helps
+
+Time to simulate random graphs of 50 levels, in milliseconds, from `just crossover` (NVIDIA RTX A5500
+Laptop, Intel Iris Xe, 20 hardware threads):
+
+| Nodes | Patterns | 1 thread | More threads (number) | NVIDIA | Intel |
+| --- | --- | --- | --- | --- | --- |
+| 9 579 | 16 384 | 2.5 | 0.7 (20) | 1.4 | 7.8 |
+| 95 371 | 16 384 | 26 | 12 (20) | 4.4 | 17 |
+| 95 371 | 65 536 | 106 | 37 (20) | 16 | 64 |
+| 952 996 | 16 384 | 396 | 161 (15) | 69 | 200 |
+| 952 996 | 65 536 | 1390 | 433 (15) | 241 | 605 |
+| 2 860 664 | 16 384 | 1140 | 513 (5) | 204 | 1199 |
+
+Threads share at most 1 GiB, so large graphs get fewer of them.
+
+- An open NVIDIA device beats all threads from somewhere between 10 000 and 95 000 nodes on, by about
+  2 to 2.5 times for large graphs. The integrated GPU is slower than the threads.
+- **Finding and opening a device takes 0.2 to 0.3 s, and once took more than 2 s.** Counting that, no
+  design here gains from a GPU: with `--gpu on`, PicoRV32 takes 0.28 s and not 0.04 s, and a design
+  with a million gates 3.8 s and not 3.7 s.
+- `--gpu auto` counts the start, and opened no device in any of these designs. It does so from about a
+  million nodes with 65 536 patterns on.
+
+A GPU will pay off when later milestones simulate many times with one open device.
 
 ## What this does not show
 

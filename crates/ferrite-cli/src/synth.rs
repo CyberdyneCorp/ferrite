@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use ferrite_synth::{
-    Compiled, Library, Options, Synthesized, Target, compile, count_cells, synthesize, write_json,
-    write_verilog,
+    Compiled, DEFAULT_BATCHES, Library, MAX_BATCHES, Options, Settings, SweepSettings, Synthesized,
+    Target, compile, count_cells, synthesize, write_json, write_verilog,
 };
 use serde_json::json;
+
+use crate::simulator::{ChosenSimulator, GpuChoice};
 
 #[derive(clap::Args)]
 #[command(group(clap::ArgGroup::new("target").required(true).args(["lut", "liberty"])))]
@@ -41,6 +43,20 @@ pub(crate) struct Arguments {
     /// Directory with included files.
     #[arg(short = 'I', value_name = "DIRECTORY")]
     includes: Vec<PathBuf>,
+    /// Do not look for equal logic. Faster, but the result is usually larger.
+    #[arg(long)]
+    no_sweep: bool,
+    /// Batches of 2048 patterns that find candidates for equal logic.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_BATCHES, hide = true,
+        value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_BATCHES)))]
+    batches: u32,
+    /// Threads for simulation. The result does not depend on them. Default: all.
+    #[arg(long, value_name = "N")]
+    threads: Option<usize>,
+    /// Whether a GPU simulates. The result does not depend on it. `auto` opens one only if that is
+    /// probably faster.
+    #[arg(long, value_enum, default_value_t = GpuChoice::Off, value_name = "WHEN")]
+    gpu: GpuChoice,
     /// Print only problems.
     #[arg(short, long)]
     quiet: bool,
@@ -104,6 +120,9 @@ pub(crate) fn run(arguments: &Arguments) -> Result<(), String> {
     if verilog && arguments.lut.is_some() {
         return Err(ferrite_synth::VerilogError.to_string());
     }
+    if arguments.no_sweep && arguments.gpu == GpuChoice::On {
+        return Err("--gpu on needs the search for equal logic, which --no-sweep turns off".into());
+    }
     let mut clock = Clock { last: Instant::now(), times: Vec::new() };
     let library = arguments.liberty.as_deref().map(|path| read_library(path, arguments));
     let library = library.transpose()?;
@@ -116,7 +135,13 @@ pub(crate) fn run(arguments: &Arguments) -> Result<(), String> {
     };
     let module = read_design(arguments)?;
     clock.lap("read");
-    let result = synthesize(module, &target, &mut |stage| clock.lap(stage.name()));
+    let threads = arguments
+        .threads
+        .or_else(|| std::thread::available_parallelism().map(std::num::NonZeroUsize::get).ok());
+    let mut simulator = ChosenSimulator::new(arguments.gpu, threads.unwrap_or(1));
+    let sweep = SweepSettings { simulator: &mut simulator, batches: arguments.batches };
+    let settings = Settings { target, sweep: (!arguments.no_sweep).then_some(sweep) };
+    let result = synthesize(module, settings, &mut |stage| clock.lap(stage.name()));
     let result = result.map_err(|error| error.to_string())?;
     if result.lost_initial_values > 0 {
         eprintln!(
@@ -134,10 +159,10 @@ pub(crate) fn run(arguments: &Arguments) -> Result<(), String> {
         clock.lap("write");
     }
     if let Some(path) = &arguments.stats {
-        write(path, &statistics(&result, &clock))?;
+        write(path, &statistics(&result, &clock, simulator.used()))?;
     }
     if !arguments.quiet {
-        report(&result, &clock).map_err(|error| error.to_string())?;
+        report(&result, &clock, simulator.used()).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -172,7 +197,7 @@ fn read_design(arguments: &Arguments) -> Result<ferrite_synth::Module, String> {
     })
 }
 
-fn statistics(result: &Synthesized, clock: &Clock) -> String {
+fn statistics(result: &Synthesized, clock: &Clock, simulator: &str) -> String {
     let times: serde_json::Map<String, serde_json::Value> =
         clock.times.iter().map(|(name, time)| ((*name).to_owned(), json!(time))).collect();
     let netlist = &result.netlist;
@@ -184,12 +209,18 @@ fn statistics(result: &Synthesized, clock: &Clock) -> String {
         "depth": netlist.depth,
         "and_gates": result.ands,
         "and_depth": result.and_depth,
+        "sweep": result.sweep.map(|sweep| json!({
+            "merged": sweep.merged,
+            "different": sweep.different,
+            "undecided": sweep.undecided,
+            "simulator": simulator,
+        })),
         "milliseconds": times,
     });
     format!("{value:#}\n")
 }
 
-fn report(result: &Synthesized, clock: &Clock) -> std::io::Result<()> {
+fn report(result: &Synthesized, clock: &Clock, simulator: &str) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     let netlist = &result.netlist;
     writeln!(
@@ -204,6 +235,13 @@ fn report(result: &Synthesized, clock: &Clock) -> std::io::Result<()> {
     }
     if netlist.area > 0.0 {
         writeln!(out, "  {:>8.1}  area", netlist.area)?;
+    }
+    if let Some(sweep) = result.sweep {
+        writeln!(
+            out,
+            "Equal logic: {} nodes merged, {} candidates differ, {} undecided; simulated on {simulator}",
+            sweep.merged, sweep.different, sweep.undecided
+        )?;
     }
     writeln!(out, "Logic: {} AND gates, depth {}", result.ands, result.and_depth)?;
     let steps: Vec<_> =
