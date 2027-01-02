@@ -29,6 +29,21 @@ so absolute times are too high for both tools. Yosys measured the results of bot
 | | Memory | 127 MB | 780 MB | |
 | | Area | 532 230 µm² | 567 135 µm² | 6.2 % better |
 
+| biRISC-V core, LUT4 | Time | 0.683 s | 19.3 s | 28 times as fast |
+| | Memory | 50 MB | 285 MB | |
+| | LUTs | 21 838 | 24 873 | 12.2 % better |
+| | Depth | 57 | 59 | better |
+| biRISC-V core, LUT6 | Time | 0.833 s | 19.5 s | 23 times as fast |
+| | LUTs | 15 040 | 17 696 | 15.0 % better |
+| | Depth | 39 | 38 | **3 % worse** |
+| biRISC-V core, sky130 | Time | 1.28 s | 49.5 s | 39 times as fast |
+| | Memory | 91 MB | 338 MB | |
+| | Area | 421 503 µm² | 438 006 µm² | 3.8 % better |
+| | Depth | 119 | 62 | **92 % worse** |
+
+The biRISC-V core is the processor that issues two instructions at once, with its MMU but without caches. It
+runs on demand only, with `just biriscv`, and each tool ran once.
+
 The ratio of the times depends on the load of the machine, and varies by about a factor of two.
 
 ## Registers and rewriting
@@ -68,6 +83,7 @@ equal. On one core, the fastest of 15 runs each:
 
 | Design and target | Without | With | Size without | Size with |
 | --- | --- | --- | --- | --- |
+| biRISC-V core, LUT4 | 310 ms | 683 ms | 28 245 cells | 28 206 cells |
 | PicoRV32, LUT4 | 42 ms | 61 ms | 5043 cells | 5034 cells |
 | PicoRV32, LUT6 | 64 ms | 85 ms | 3659 cells | 3655 cells |
 | PicoRV32, sky130 | 138 ms | 156 ms | 74 504 µm² | 74 410 µm² |
@@ -80,8 +96,8 @@ Results vary with the design. The divider among the test designs shrinks from 24
 depth 20 to 16.
 
 The worst case known is thousands of address decoders, whose outputs random patterns almost never set:
-4000 of them (`tools/decoders.py shared 4000`) take 2 s instead of 0.7 s. The time grows in proportion to
-the design, as the number of extra simulations is bounded.
+4000 of them (`tools/decoders.py shared 4000`) take 0.54 s instead of 0.33 s. The number of extra
+simulations and of fruitless proofs is bounded.
 
 ## When a GPU helps
 
@@ -115,7 +131,9 @@ A GPU will pay off when later milestones simulate many times with one open devic
   it builds reads from gates and not from multiplexer cells. That takes more wires, whose area counts
   only after placement and routing.
 - ABC restructures logic more thoroughly. Designs without large register files gain less from Ferrite.
-- Six cases from two designs are few, and neither design is large.
+- Nine cases from three designs are few, and none of them is very large.
+- **Depth in cells can be much worse.** The biRISC-V core shows it, and PicoRV32 does not. This is the open
+  part of milestone M2.
 - **More cells are not counted against area.** Building enables from plain flip-flops and logic would take
   PicoRV32 down by another 3 %, as sky130's flip-flop with enable is large. It would also need 42 % more
   cells, and thus more wires and power, so Ferrite does not do it.

@@ -58,3 +58,15 @@ fn unknown_values_that_are_chosen_need_no_logic() {
                   end endmodule";
     assert!(!output(source).contains('?'));
 }
+
+/// Regression: the digits of a number had to follow its base directly, so no macro could bring them.
+#[test]
+fn digits_from_macros() {
+    let source = "`define TEN 10
+                  `define MASK 0a_F
+                  `define LETTERS Fe
+                  `define SIZED(n) 4'd n
+                  module top(output [27:0] y);
+                  assign y = {8'd`TEN, 8'h `LETTERS, 8'h`MASK, `SIZED(7)}; endmodule";
+    assert_eq!(output(source), "0000101011111110101011110111");
+}

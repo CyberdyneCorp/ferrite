@@ -12,6 +12,9 @@ removed from the source, and as they are, for all states in which the promises h
 
 With --sabotage, one cell of each netlist is changed first, and the proof must then fail. This shows
 that the check finds errors at all.
+
+No method here can prove large multipliers that are built differently. With --skip, points with matching
+names are left out of the proof. They are only compared for random values, and the result says so.
 """
 
 import argparse
@@ -33,6 +36,10 @@ FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
 
 PROMISE = re.compile(r"\bparallel_case\b")
 FULL_CASE = "promised_full_case"
+
+
+# Random values for points that are not proven.
+PATTERNS = 65536
 
 
 class Mismatch(Exception):
@@ -134,6 +141,19 @@ class Design:
                 offset = net.get("offset", 0)
                 index = offset + (width - 1 - place if net.get("upto") else place)
                 self.names.setdefault(bit, []).append(f"{name}[{index}]" if width > 1 else name)
+        self.add_short_names()
+
+    def add_short_names(self):
+        """Yosys puts the blocks of `else if` into one more block, `genblk1`, which the standard does
+        not have. Names without it count too, unless they could mean something else."""
+        taken, short = {name for names in self.names.values() for name in names}, {}
+        for bit, names in self.names.items():
+            for name in names:
+                if "genblk" in name:
+                    short.setdefault(re.sub(r"\bgenblk\d+\.", "", name), set()).add(bit)
+        for name, bits in short.items():
+            if len(bits) == 1 and name not in taken:
+                self.names[bits.pop()].append(name)
 
     def port_bits(self, direction):
         for name, port in self.module["ports"].items():
@@ -413,7 +433,8 @@ def promises_hold(gold, aig):
     return holds
 
 
-def prove(design, includes, top, netlist, liberty, folder, promised, timeout):
+def prove(design, includes, top, netlist, liberty, folder, promised, options):
+    timeout = options.timeout
     library = f"read_liberty -ignore_miss_func {liberty}; " if liberty else ""
     reader = "read_verilog" if netlist.suffix == ".v" else "read_json"
     if netlist.suffix == ".v":
@@ -434,7 +455,7 @@ def prove(design, includes, top, netlist, liberty, folder, promised, timeout):
         source, mapped = source.result(), mapped.result()
     free = set()
     while True:
-        equal, wrong, detail = compare(source, mapped, folder, promised, free, timeout)
+        equal, wrong, detail = compare(source, mapped, folder, promised, free, options)
         # A register that leaves its value is no constant, but may still not matter.
         changing = {name for name in wrong if isinstance(name, Constant)}
         if equal is not False or not changing:
@@ -442,12 +463,29 @@ def prove(design, includes, top, netlist, liberty, folder, promised, timeout):
         free |= changing
 
 
-def compare(source, mapped, folder, promised, free, timeout):
+def differ_at_random(aig, pairs, holds):
+    """The names of the pairs that differ for some of many random values."""
+    if not pairs:
+        return []
+    numbers, everything = random.Random(2), (1 << PATTERNS) - 1
+    value = aig.simulate({name: numbers.getrandbits(PATTERNS) for name in aig.inputs}, everything)
+    return [name for name, a, b in pairs
+            if ((value(a[0]) ^ value(b[0])) | value(b[1])) & ~value(a[1]) & value(holds)]
+
+
+def compare(source, mapped, folder, promised, free, options):
     """Returns whether the designs are equal, what differs, and a text about it."""
     aig = Aig()
     gold, gate = Design(source, aig), Design(mapped, aig)
     pairs, registers = pair_up(gold, gate, aig, free)
     holds = promises_hold(gold, aig) if promised else 1
+    hard = [options.skip is not None and not isinstance(name, Constant)
+            and re.search(options.skip, name) is not None for name, _, _ in pairs]
+    skipped = [pair for pair, skip in zip(pairs, hard) if skip]
+    pairs = [pair for pair, skip in zip(pairs, hard) if not skip]
+    wrong = differ_at_random(aig, skipped, holds)
+    if wrong:
+        return False, wrong, f"different: {', '.join(wrong[:8])}"
     known = [(a[0], b[0], aig.both(a[1] ^ 1, holds)) for _, a, b in pairs]
     aig_files = folder / "gold.aig", folder / "gate.aig"
     masks = [(aig.both(a, k), aig.both(b, k)) for a, b, k in known]
@@ -455,9 +493,11 @@ def compare(source, mapped, folder, promised, free, timeout):
     masks += [(0, aig.both(b[1], k)) for (_, _, b), (_, _, k) in zip(pairs, known)]
     aig.write(aig_files[0], [a for a, _ in masks])
     aig.write(aig_files[1], [b for _, b in masks])
-    command = f"cec -T {timeout} {aig_files[0]} {aig_files[1]}"
-    answer = run(["yosys-abc", "-c", command], timeout + 10)
+    command = f"cec -T {options.timeout} {aig_files[0]} {aig_files[1]}"
+    answer = run(["yosys-abc", "-c", command], options.timeout + 10)
     detail = f"{len(pairs)} points, {registers} register bits"
+    if skipped:
+        detail += f"; {len(skipped)} more NOT proven, only equal for {PATTERNS} random values"
     if "Networks are equivalent" in answer:
         return True, [], detail
     # Newer versions of ABC also list the values of all inputs and outputs.
@@ -500,7 +540,7 @@ def check(job):
             if options.sabotage:
                 sabotage(netlist)
             equal, detail = prove(design, includes, top, netlist, liberty, folder, promised,
-                                  options.timeout)
+                                  options)
         except Mismatch as problem:
             # A check that cannot run has not found the change either.
             equal, detail = None, str(problem)
@@ -517,6 +557,7 @@ def main():
     parser.add_argument("--liberty", type=pathlib.Path, nargs="*",
                         default=[ROOT / "tests/liberty/tiny.lib"])
     parser.add_argument("--dont-use", nargs="*", default=[])
+    parser.add_argument("--skip", metavar="REGEX", help="points that are too hard to prove")
     parser.add_argument("--sabotage", action="store_true")
     parser.add_argument("--timeout", type=int, default=50)
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))

@@ -2,7 +2,7 @@
 
 use ferrite_aig::{Aig, Lit, Network};
 use ferrite_sim::{Signature, mix};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{Answer, Solver, Term};
 
@@ -84,6 +84,8 @@ struct Sweeper<'a> {
     /// Inputs for which a question found a difference.
     examples: Vec<Vec<bool>>,
     splits: usize,
+    /// Keys of nodes that turned out to differ.
+    wrong: FxHashSet<u64>,
     merged: usize,
     different: usize,
     /// Proofs that reached their limit.
@@ -111,6 +113,7 @@ impl<'a> Sweeper<'a> {
             prover: Prover::default(),
             examples: Vec::new(),
             splits: 0,
+            wrong: FxHashSet::default(),
             merged: 0,
             different: 0,
             failed: 0,
@@ -153,6 +156,10 @@ impl<'a> Sweeper<'a> {
                 self.first.insert(self.keys[node as usize], node);
                 return;
             }
+            // Without more simulations, a key that was wrong once stays wrong.
+            if self.splits == self.limits.splits && self.wrong.contains(&self.keys[node as usize]) {
+                return;
+            }
             let Some(answer) = self.ask(target, own) else {
                 self.refused += 1;
                 return;
@@ -169,6 +176,7 @@ impl<'a> Sweeper<'a> {
                 }
                 Answer::Possible => {
                     self.different += 1;
+                    self.wrong.insert(self.keys[node as usize]);
                     if self.splits == self.limits.splits {
                         return;
                     }

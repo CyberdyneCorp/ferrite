@@ -49,3 +49,13 @@ bench: external
     python3 tools/bench.py target/external/picorv32.v --top picorv32
     python3 tools/bench.py target/external/picorv32.v --top picorv32 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*'
     python3 tools/bench.py tools/mulbank.v --top mulbank
+
+# Compares a larger core with Yosys, and proves the results. Takes more than ten minutes, so nothing else
+# runs it. Run it before a milestone is closed. The multiplier is too hard to prove and only simulated.
+biriscv: external
+    cargo build --release
+    python3 tools/fetch.py biriscv
+    python3 tools/bench.py target/external/riscv_core.v --top riscv_core --runs 1
+    python3 tools/bench.py target/external/riscv_core.v --top riscv_core --lut 6 --runs 1
+    python3 tools/bench.py target/external/riscv_core.v --top riscv_core --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --runs 1
+    python3 tools/equiv.py target/external/riscv_core.v --lut 4 6 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --skip 'u_mul.result_e2_q.* data' --timeout 900 --jobs 3

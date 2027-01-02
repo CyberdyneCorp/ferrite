@@ -177,17 +177,39 @@ impl Parser<'_> {
     }
 
     fn based(
-        &self,
+        &mut self,
         start: Span,
         size: Option<u32>,
         base: u8,
         signed: bool,
         digits: Symbol,
     ) -> Result<Expr> {
-        match number::based(size, base, self.names.name(digits)) {
+        let mut digits = self.names.name(digits).to_owned();
+        if digits.is_empty() {
+            digits = self.separate_digits();
+        }
+        if digits.is_empty() {
+            return Err(Diagnostic::error(start, "number without digits"));
+        }
+        match number::based(size, base, &digits) {
             Some(bits) => self.expr(start, ExprKind::Number { bits, signed }),
             None => Err(Diagnostic::error(start, "the number has a bad size or digit")),
         }
+    }
+
+    /// Takes the digits of a based number from the tokens that follow, as in ``8'h`VALUE``. Digits like
+    /// `0ff` are a number and a name there.
+    fn separate_digits(&mut self) -> String {
+        let mut digits = String::new();
+        if let TokenKind::Decimal(number) = self.kind() {
+            self.advance();
+            digits += self.names.name(number);
+        }
+        if let TokenKind::Name(name) = self.kind() {
+            self.advance();
+            digits += self.names.name(name);
+        }
+        digits.replace('_', "").to_ascii_lowercase()
     }
 
     fn arguments(&mut self) -> Result<Vec<Expr>> {

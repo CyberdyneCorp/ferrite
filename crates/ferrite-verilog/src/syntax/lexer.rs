@@ -149,9 +149,7 @@ impl Lexer {
             byte.is_ascii_hexdigit() || matches!(byte, b'x' | b'X' | b'z' | b'Z' | b'?' | b'_')
         });
         let digits = self.text[range].replace('_', "").to_ascii_lowercase();
-        if digits.is_empty() {
-            return Err(Diagnostic::error(self.span_from(start), "number without digits"));
-        }
+        // Without digits here, a macro may bring them. The parser finds out.
         Ok(TokenKind::Based { base, signed, digits: names.intern(&digits) })
     }
 
