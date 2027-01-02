@@ -31,7 +31,7 @@ BIRISCV_FILES = """biriscv_defs biriscv_alu biriscv_csr biriscv_csr_regfile biri
     biriscv_xilinx_2r1w riscv_core""".split()
 BIRISCV_SUM = "c7f05edb1718d83fbc5e18d33e38a5abd328676b82815c83585a940240ffab2e"
 
-# The core of Ibex, in SystemVerilog. Headers and packages come first. Only its own recipe asks for it.
+# Ibex, in SystemVerilog. Headers and packages come first. Only its own recipe asks for it.
 IBEX = "https://raw.githubusercontent.com/lowRISC/ibex/8dab66b514ab57f9705cfbaaf70d272fa27c58cc/"
 IBEX_FOLDERS = {
     "vendor/lowrisc_ip/dv/sv/dv_utils/": "dv_fcov_macros.svh",
@@ -40,15 +40,18 @@ IBEX_FOLDERS = {
         prim_cipher_pkg.sv prim_count_pkg.sv prim_util_pkg.sv prim_lfsr.sv
         prim_secded_inv_28_22_dec.sv prim_secded_inv_28_22_enc.sv prim_secded_inv_39_32_dec.sv
         prim_secded_inv_39_32_enc.sv prim_secded_inv_64_57_dec.sv prim_secded_inv_64_57_enc.sv""",
-    "vendor/lowrisc_ip/ip/prim_generic/rtl/": "prim_ram_1p_pkg.sv prim_buf.sv prim_flop.sv",
+    "vendor/lowrisc_ip/ip/prim_generic/rtl/": """prim_ram_1p_pkg.sv prim_buf.sv prim_flop.sv
+        prim_clock_gating.sv""",
     "rtl/": """ibex_pkg.sv ibex_cheriot_pkg.sv ibex_alu.sv ibex_branch_predict.sv ibex_cheriot_ex.sv
         ibex_compressed_decoder.sv ibex_controller.sv ibex_core.sv ibex_counter.sv
         ibex_cs_registers.sv ibex_csr.sv ibex_decoder.sv ibex_dummy_instr.sv ibex_ex_block.sv
         ibex_fetch_fifo.sv ibex_icache.sv ibex_id_stage.sv ibex_if_stage.sv ibex_load_store_unit.sv
         ibex_multdiv_fast.sv ibex_multdiv_slow.sv ibex_pmp.sv ibex_prefetch_buffer.sv
-        ibex_wb_stage.sv""",
+        ibex_wb_stage.sv ibex_register_file_ff.sv ibex_top.sv""",
 }
-IBEX_SUM = "cfb910b8acff863383ad6e26821c025ed42f36aa0ec3d0d731dd075c49a7dbaa"
+# What the complete processor has in addition to its core.
+IBEX_AROUND = "prim_clock_gating.sv", "ibex_register_file_ff.sv", "ibex_top.sv"
+IBEX_SUM = "5a0f4186a6ab3b60ab7679af2407fefcfdadff3dd0f3266af81571316eef2bf3"
 
 
 def download(urls, wanted):
@@ -80,10 +83,11 @@ def fetch_biriscv(folder):
 
 
 def fetch_ibex(folder):
-    """Writes the files of the core as they are, and two that include them: `ibex.sv`, and
-    `ibex_slow_multiplier.sv`, whose multiplier is small enough for a complete proof."""
+    """Writes the files as they are, and some that include them: `ibex.sv` for the core and `ibex_complete.sv`
+    for the processor with its registers and clock gate. In those that end in `_slow_multiplier.sv`, the
+    multiplier is small enough for a complete proof."""
     folder /= "ibex"
-    if (folder / "ibex_slow_multiplier.sv").exists():
+    if (folder / "ibex_complete_slow_multiplier.sv").exists():
         return
     files = {name: f"{IBEX}{place}{name}" for place, names in IBEX_FOLDERS.items()
              for name in names.split()}
@@ -95,13 +99,22 @@ def fetch_ibex(folder):
         (folder / name).write_bytes(text)
     sources = [name for name in files if not name.endswith(("macros.sv", "assert.sv", ".svh"))]
     sources.sort(key=lambda name: not name.endswith("_pkg.sv"))
-    includes = "".join(f'`include "{name}"\n' for name in sources)
-    start = "// top: ibex_core\n`define SYNTHESIS\n"
-    core = texts["ibex_core.sv"].decode().replace("= RV32MFast", "= RV32MSlow", 1)
-    (folder / "ibex.sv").write_text(start + includes)
-    (folder / "ibex_slow_multiplier.sv").write_text(
-        start + includes.replace('`include "ibex_core.sv"\n', core))
+    includes = {name: f'`include "{name}"\n' for name in sources}
+    core = {name: text for name, text in includes.items() if name not in IBEX_AROUND}
+    # `read_slang` refuses the initial value of this signal, which nothing reads.
+    unused = "logic unused_scramble_inputs"
+    around = texts["ibex_top.sv"].decode().replace(f"{unused} =", f"{unused}; assign {unused[6:]} =", 1)
+    write_ibex(folder / "ibex", "ibex_core", core, texts["ibex_core.sv"].decode())
+    write_ibex(folder / "ibex_complete", "ibex_top", {**includes, "ibex_top.sv": around}, around)
     print("fetched ibex")
+
+
+def write_ibex(path, top, parts, text):
+    """Writes the parts of a design to one file, and to another with the slow multiplier in the top module."""
+    start = f"// top: {top}\n`define SYNTHESIS\n"
+    slow = {**parts, f"{top}.sv": text.replace("= RV32MFast", "= RV32MSlow", 1)}
+    path.with_name(f"{path.name}.sv").write_text(start + "".join(parts.values()))
+    path.with_name(f"{path.name}_slow_multiplier.sv").write_text(start + "".join(slow.values()))
 
 
 def main():

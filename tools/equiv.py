@@ -54,6 +54,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # A register is given by what it stores, its clock, and its asynchronous reset with the value.
 # A flip-flop that takes its value from a pin while a signal is active, as an asynchronous reset does.
+LATCHES = ("$_DLATCH_N_",)
 LOADED = re.compile(r"\$_ALDFF_([NP])([NP])_$")
 FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
 
@@ -169,7 +170,7 @@ class Design:
         self.module, self.aig = module, aig
         self.bits = {"0": (0, 0), "1": (1, 0), "x": (0, 1), "z": (0, 1)}
         self.drivers = {}
-        self.flops, gates = [], {}
+        self.flops, gates, latches = [], {}, {}
         for cell in module["cells"].values():
             pins = {name: bits[0] for name, bits in cell["connections"].items() if bits}
             kind, loaded = FLOP.match(cell["type"]), LOADED.match(cell["type"])
@@ -177,6 +178,8 @@ class Design:
                 self.flops.append((kind.groups(), pins))
             elif loaded and pins["AD"] in ("0", "1"):
                 self.flops.append(((*loaded.groups(), pins["AD"]), {**pins, "R": pins["L"]}))
+            elif cell["type"] in LATCHES:
+                latches[pins["Q"]] = pins
             elif cell["type"] in (clock_gates or {}):
                 clock, enable, output = (pins[pin] for pin in clock_gates[cell["type"]])
                 gates[output] = clock, enable
@@ -184,6 +187,11 @@ class Design:
                 raise Mismatch(f"unexpected cell {cell['type']}")
             else:
                 self.drivers[pins["Y"]] = (cell["type"], pins)
+        for output, (kind, pins) in self.drivers.items():
+            # A clock AND a latch that follows its data while the clock is 0. No other latch can be proven.
+            for clock, latch in ((pins["A"], pins.get("B")), (pins.get("B"), pins["A"])):
+                if kind == "$_AND_" and latch in latches and latches[latch]["E"] == clock:
+                    gates[output] = clock, latches[latch]["D"]
         self.add_enables(gates)
         self.states = {pins["Q"]: pins for _, pins in self.flops}
         self.names = {}
@@ -203,14 +211,17 @@ class Design:
     def add_enables(self, gates):
         """Connects flip-flops behind clock gates to the clock itself. They keep their values without the enable."""
         for (edge, *_), pins in self.flops:
-            if pins["C"] not in gates:
-                continue
-            if edge != "P":
-                raise Mismatch("a flip-flop behind a clock gate stores with the falling edge")
-            pins["C"], enable = gates[pins["C"]]
-            data = "enabled", pins["Q"]
-            self.drivers[data] = "$_MUX_", {"A": pins["Q"], "B": pins["D"], "S": enable, "Y": data}
-            pins["D"] = data
+            passed = 0
+            while pins["C"] in gates:
+                if edge != "P":
+                    raise Mismatch("a flip-flop behind a clock gate stores with the falling edge")
+                passed += 1
+                if passed > len(gates):
+                    raise Mismatch("clock gates form a loop")
+                pins["C"], enable = gates[pins["C"]]
+                data = "enabled", pins["Q"], passed
+                self.drivers[data] = "$_MUX_", {"A": pins["Q"], "B": pins["D"], "S": enable, "Y": data}
+                pins["D"] = data
 
     def add_short_names(self):
         """Yosys puts the blocks of `else if` into one more block, `genblk1`, which the standard does

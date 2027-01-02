@@ -120,10 +120,8 @@ impl Parser<'_> {
 
     fn process(&mut self) -> Result<ItemKind> {
         let start = self.span();
-        if self.take_keyword(kw::ALWAYS_LATCH) {
-            return Err(Diagnostic::error(start, "latches are not supported"));
-        }
-        if self.take_keyword(kw::ALWAYS_COMB) {
+        // Latches are found by what the procedure does, as Verilog has no word for them.
+        if self.take_keyword(kw::ALWAYS_COMB) || self.take_keyword(kw::ALWAYS_LATCH) {
             return Ok(ItemKind::Always(Sensitivity::Any, self.statement()?));
         }
         let clocked = self.is_keyword(kw::ALWAYS_FF);

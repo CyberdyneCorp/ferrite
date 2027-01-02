@@ -91,7 +91,9 @@ ibex: external
     cargo build --release
     python3 tools/fetch.py ibex
     python3 tools/bench.py target/external/ibex/ibex.sv --top ibex_core --runs 2
+    python3 tools/bench.py target/external/ibex/ibex_complete.sv --top ibex_top --runs 2
     python3 tools/bench.py target/external/ibex/ibex.sv --top ibex_core --lut 6 --runs 2
     python3 tools/bench.py target/external/ibex/ibex.sv --top ibex_core --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --runs 2
     python3 tools/equiv.py target/external/ibex/ibex_slow_multiplier.sv --lut 4 6 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --timeout 200 --jobs 5
+    python3 tools/equiv.py target/external/ibex/ibex_complete_slow_multiplier.sv --lut 4 6 --fpga ice40 ecp5 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --timeout 400 --jobs 5
     python3 tools/equiv.py target/external/ibex/ibex.sv --lut 4 --fpga --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use '*lpflow*' --skip 'mult|imd_val|mac_res|alu|rdata|wdata|adder' --timeout 200

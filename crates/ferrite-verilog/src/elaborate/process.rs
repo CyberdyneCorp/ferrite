@@ -325,8 +325,9 @@ impl<'a> Elaborator<'a> {
         for (lo, width) in bits.runs(total, total) {
             let part = self.out.graph.slice(value, lo, width);
             let Some(part) = self.out.graph.constant_of(part) else {
-                let name = &self.variables[variable].name;
-                return error(span, format!("the initial value of `{name}` is not constant"));
+                // Only matters if something reads the variable, which is known at the end.
+                self.variables[variable].unknown_start = Some(span);
+                continue;
             };
             (0..width).for_each(|bit| initial.set(lo + bit, part.get(bit)));
         }
