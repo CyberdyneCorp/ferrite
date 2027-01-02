@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Proves that Ferrite's netlists equal the source, with Yosys and ABC as judges.
+
+Yosys reads the source and the netlist, and turns both into simple gates. Registers keep their names
+in Ferrite, so both designs are cut there: the outputs of registers become inputs, and what registers
+store becomes an output to compare. ABC then proves the logic in between equal. Where the source
+gives an unknown value (x), any value is accepted.
+
+A `parallel_case` attribute promises that only one arm of a case statement matches. If two do, tools
+may differ. Designs with this attribute are therefore proven twice: exactly, with the attribute
+removed from the source, and as they are, for all states in which the promises hold.
+
+With --sabotage, one cell of each netlist is changed first, and the proof must then fail. This shows
+that the check finds errors at all.
+"""
+
+import argparse
+import concurrent.futures
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+# A register is given by what it stores, its clock, and its asynchronous reset with the value.
+FLOP = re.compile(r"\$_DFF_([NP])(?:([NP])([01]))?_$")
+
+PROMISE = re.compile(r"\bparallel_case\b")
+FULL_CASE = "promised_full_case"
+
+
+class Mismatch(Exception):
+    """The designs differ in more than logic, or cannot be compared."""
+
+
+class Aig:
+    """And-inverter graph. A literal is twice the node, plus one if inverted."""
+
+    def __init__(self):
+        self.inputs = {}
+        self.ands = []
+        self.index = {}
+
+    def input(self, name):
+        return self.inputs.setdefault(name, 2 * (len(self.inputs) + 1))
+
+    def both(self, a, b):
+        a, b = max(a, b), min(a, b)
+        if b == 0 or a == b ^ 1:
+            return 0
+        if b == 1 or a == b:
+            return a
+        if (a, b) not in self.index:
+            # Gates are numbered behind the inputs when the file is written.
+            self.ands.append((a, b))
+            self.index[a, b] = -2 * len(self.ands)
+        return self.index[a, b]
+
+    def either(self, a, b):
+        return self.both(a ^ 1, b ^ 1) ^ 1
+
+    def write(self, path, outputs):
+        count = len(self.inputs)
+
+        def number(lit):
+            if lit >= 0:
+                return lit
+            node = -(lit & ~1) // 2
+            return 2 * (count + node) + (lit & 1)
+
+        def delta(value):
+            out = bytearray()
+            while value >= 128:
+                out.append(value & 127 | 128)
+                value >>= 7
+            out.append(value)
+            return bytes(out)
+
+        with open(path, "wb") as file:
+            total = count + len(self.ands)
+            file.write(f"aig {total} {count} 0 {len(outputs)} {len(self.ands)}\n".encode())
+            for lit in outputs:
+                file.write(f"{number(lit)}\n".encode())
+            for at, (a, b) in enumerate(self.ands):
+                left = 2 * (count + at + 1)
+                a, b = sorted((number(a), number(b)), reverse=True)
+                file.write(delta(left - a) + delta(a - b))
+
+
+class Design:
+    """A design of simple gates, each bit with its value and whether it is unknown."""
+
+    def __init__(self, module, aig):
+        self.module, self.aig = module, aig
+        self.bits = {"0": (0, 0), "1": (1, 0), "x": (0, 1), "z": (0, 1)}
+        self.drivers = {}
+        self.flops = []
+        for cell in module["cells"].values():
+            pins = {name: bits[0] for name, bits in cell["connections"].items() if bits}
+            kind = FLOP.match(cell["type"])
+            if kind:
+                self.flops.append((kind.groups(), pins))
+            elif "Y" not in pins:
+                raise Mismatch(f"unexpected cell {cell['type']}")
+            else:
+                self.drivers[pins["Y"]] = (cell["type"], pins)
+        self.names = {}
+        for name, net in module["netnames"].items():
+            for place, bit in enumerate(net["bits"]):
+                width = len(net["bits"])
+                offset = net.get("offset", 0)
+                index = offset + (width - 1 - place if net.get("upto") else place)
+                self.names.setdefault(bit, []).append(f"{name}[{index}]" if width > 1 else name)
+
+    def port_bits(self, direction):
+        for name, port in self.module["ports"].items():
+            if port["direction"] == direction:
+                for place, bit in enumerate(port["bits"]):
+                    yield f"{name}[{place}]", bit
+
+    def find_registers(self, known):
+        """Names the registers, and makes their outputs inputs of the logic."""
+        inverse = {p["A"]: y for y, (kind, p) in self.drivers.items() if kind == "$_NOT_"}
+        found = {}
+        for kind, pins in self.flops:
+            state, flip = pins["Q"], 0
+            names = self.names.get(state, [])
+            if known is not None and not set(names) & known and state in inverse:
+                names, flip = self.names.get(inverse[state], []), 1
+            for name in names:
+                found[name] = (kind, pins, flip)
+            if not names:
+                raise Mismatch(f"a register has no name: {pins}")
+            # All names of one register share the input of the first.
+            self.bits[state] = (None, names, flip)
+        return found
+
+    def value(self, bit):
+        """Value and unknown flag of a bit."""
+        stack = [bit]
+        while stack:
+            top = stack[-1]
+            if top in self.bits:
+                stack.pop()
+                continue
+            if top not in self.drivers:
+                self.bits[top] = (0, 1)
+                continue
+            kind, pins = self.drivers[top]
+            needed = [pins[p] for p in "ABS" if p in pins and pins[p] not in self.bits]
+            if needed:
+                if len(stack) > 10 * len(self.drivers) + 10:
+                    raise Mismatch("combinational loop")
+                stack.extend(needed)
+                continue
+            self.bits[top] = self.gate(kind, *(self.bits[pins[p]] for p in "ABS" if p in pins))
+            stack.pop()
+        return self.bits[bit]
+
+    def gate(self, kind, a, b=None, s=None):
+        aig = self.aig
+        if kind in ("$_NOT_", "$_BUF_"):
+            return a[0] ^ (kind == "$_NOT_"), a[1]
+        if kind == "$_MUX_":
+            # An unknown choice does not matter between equal values.
+            value = aig.either(aig.both(s[0], b[0]), aig.both(s[0] ^ 1, a[0]))
+            chosen = aig.either(aig.both(s[0], b[1]), aig.both(s[0] ^ 1, a[1]))
+            differ = aig.either(self.differ(a[0], b[0]), aig.either(a[1], b[1]))
+            return value, aig.either(aig.both(s[1] ^ 1, chosen), aig.both(s[1], differ))
+        flip = kind in ("$_NAND_", "$_NOR_", "$_XNOR_", "$_ANDNOT_", "$_ORNOT_")
+        if kind in ("$_ANDNOT_", "$_ORNOT_"):
+            b, flip = (b[0] ^ 1, b[1]), False
+        if kind in ("$_XOR_", "$_XNOR_"):
+            return self.differ(a[0], b[0]) ^ flip, aig.either(a[1], b[1])
+        if kind in ("$_OR_", "$_NOR_", "$_ORNOT_"):
+            value, unknown = self.conjunction((a[0] ^ 1, a[1]), (b[0] ^ 1, b[1]))
+            return value ^ 1 ^ flip, unknown
+        if kind in ("$_AND_", "$_NAND_", "$_ANDNOT_"):
+            value, unknown = self.conjunction(a, b)
+            return value ^ flip, unknown
+        raise Mismatch(f"unexpected gate {kind}")
+
+    def differ(self, a, b):
+        return self.aig.either(self.aig.both(a, b ^ 1), self.aig.both(a ^ 1, b))
+
+    def conjunction(self, a, b):
+        aig = self.aig
+        zero = aig.either(aig.both(a[0] ^ 1, a[1] ^ 1), aig.both(b[0] ^ 1, b[1] ^ 1))
+        return aig.both(a[0], b[0]), aig.both(aig.either(a[1], b[1]), zero ^ 1)
+
+
+def flip_lit(pair, flip):
+    return pair[0] ^ flip, pair[1]
+
+
+def pair_up(gold, gate, aig):
+    """Everything that must be equal, as name, bit of the source and bit of the netlist."""
+    gold_flops = gold.find_registers(None)
+    gate_flops = gate.find_registers(set(gold_flops))
+    shared = {name for name in gate_flops if name in gold_flops}
+    for design in (gold, gate):
+        for state, entry in list(design.bits.items()):
+            if len(entry) == 3:
+                names = sorted(name for name in entry[1] if name in shared)
+                if not names and design is gate:
+                    raise Mismatch(f"the source has no register {entry[1]}")
+                # Registers that the netlist lacks must not matter. As free inputs, they make the
+                # proof fail if they do.
+                name = "register " + names[0] if names else "removed " + entry[1][0]
+                design.bits[state] = (aig.input(name) ^ entry[2], 0)
+    for design in (gold, gate):
+        for name, bit in design.port_bits("input"):
+            design.bits[bit] = (aig.input("port " + name), 0)
+    pairs = []
+    gate_outputs = dict(gate.port_bits("output"))
+    for name, bit in gold.port_bits("output"):
+        pairs.append((name, gold.value(bit), gate.value(gate_outputs.pop(name))))
+    if gate_outputs:
+        raise Mismatch(f"extra outputs {sorted(gate_outputs)}")
+    for name in sorted(shared):
+        (kind_a, a, flip_a), (kind_b, b, flip_b) = gold_flops[name], gate_flops[name]
+        pairs.append((name + " data", flip_lit(gold.value(a["D"]), flip_a),
+                      flip_lit(gate.value(b["D"]), flip_b)))
+        pairs.append((name + " clock", flip_lit(gold.value(a["C"]), kind_a[0] == "N"),
+                      flip_lit(gate.value(b["C"]), kind_b[0] == "N")))
+        if (kind_a[1] is None) != (kind_b[1] is None):
+            raise Mismatch(f"the asynchronous reset of {name} differs")
+        if kind_a[1]:
+            pairs.append((name + " reset", flip_lit(gold.value(a["R"]), kind_a[1] == "N"),
+                          flip_lit(gate.value(b["R"]), kind_b[1] == "N")))
+            if int(kind_a[2]) ^ flip_a != int(kind_b[2]) ^ flip_b:
+                raise Mismatch(f"the reset value of {name} differs")
+    return pairs, len(shared)
+
+
+def sabotage(path):
+    """Changes one cell that matters: a flip-flop stores a constant, or an output is inverted."""
+    netlist = json.loads(path.read_text())
+    (module,) = netlist["modules"].values()
+    outputs = {b for p in module["ports"].values() if p["direction"] == "output" for b in p["bits"]}
+    for cell in module["cells"].values():
+        if cell["type"] == "$lut" and cell["connections"]["Y"][0] in outputs:
+            table = cell["parameters"]["LUT"]
+            cell["parameters"]["LUT"] = "".join("10"[int(bit)] for bit in table)
+            break
+    else:
+        name = next(n for n, p in module["ports"].items() if p["direction"] == "output")
+        for bits in (module["ports"][name]["bits"], module["netnames"][name]["bits"]):
+            bits[0] = "1" if bits[0] == "0" else "0"
+    path.write_text(json.dumps(netlist))
+
+
+def run(command, timeout):
+    done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    if done.returncode:
+        raise Mismatch((done.stderr.strip() or done.stdout.strip())[-800:])
+    return done.stdout
+
+
+def width_of(signal, wires):
+    """Number of bits of a signal in RTLIL: a wire, part of one, or several in braces."""
+    width = 0
+    for name, high, low in re.findall(r"([\\$]\S+)(?: \[(\d+)(?::(\d+))?\])?", signal):
+        width += int(high) - int(low or high) + 1 if high else wires[name]
+    return width
+
+
+def unknown_without_match(text):
+    """Makes full cases in RTLIL assign unknown values when no arm matches.
+
+    Yosys itself takes the last arm then, which is only one of the right answers. So the attribute
+    has another name here, and Yosys adds a default arm that keeps all values. It has no source line,
+    unlike default arms of the source, and is replaced.
+    """
+    wires = {}
+    for line in re.findall(r"^  wire (.*)$", text, re.M):
+        *options, name = line.split(" ")
+        wires[name] = int(options[options.index("width") + 1]) if "width" in options else 1
+    out, switches, full, before = [], [], False, ""
+    for line in text.splitlines():
+        depth, word = len(line) - len(line.lstrip()), line.strip()
+        inner = switches[-1] if switches else None
+        if word == f"attribute \\{FULL_CASE} 1":
+            full = True
+        elif word.startswith("switch "):
+            switches.append({"depth": depth, "full": full, "targets": {}, "replaced": False})
+            full = False
+        elif inner and word == "end" and depth == inner["depth"]:
+            switches.pop()
+            if switches:
+                switches[-1]["targets"].update(inner["targets"])
+        elif inner and inner["replaced"]:
+            continue
+        elif inner and inner["full"] and depth == inner["depth"] + 2 and word == "case" \
+                and not before.startswith("attribute \\src"):
+            inner["replaced"] = True
+            out.append(line)
+            out += [f"{' ' * (depth + 2)}assign {target} {width}'{'x' * width}"
+                    for target, width in inner["targets"].items()]
+            continue
+        elif inner and word.startswith("assign ") and depth == inner["depth"] + 4:
+            target = re.match(r"assign (\{.*?\}|\S+(?: \[[\d:]+\])?) ", word).group(1)
+            if target != "{ }":
+                inner["targets"][target] = width_of(target, wires)
+        out.append(line)
+        before = word
+    return "\n".join(out) + "\n"
+
+
+def to_gates(read, top, out, timeout, verify=""):
+    steps = f"{read}; hierarchy -check -top {top}; proc; flatten -noscopeinfo; memory_collect; memory_map; " \
+            f"{verify}techmap -map {ROOT}/tools/pmux.v; simplemap; techmap; simplemap; dffunmap; opt_clean; write_json {out}"
+    run(["yosys", "-q", "-p", steps], timeout)
+    return json.loads(out.read_text())["modules"][top]
+
+
+def promises_hold(gold, aig):
+    """Whether at most one arm of each parallel case matches."""
+    holds = 1
+    for name, net in gold.module["netnames"].items():
+        if name.endswith(".broken_promise"):
+            value, unknown = gold.value(net["bits"][0])
+            holds = aig.both(holds, aig.both(value, unknown ^ 1) ^ 1)
+    return holds
+
+
+def prove(design, includes, top, netlist, liberty, folder, promised, timeout):
+    library = f"read_liberty -ignore_miss_func {liberty}; " if liberty else ""
+    reader = "read_verilog" if netlist.suffix == ".v" else "read_json"
+    if netlist.suffix == ".v":
+        # Icarus Verilog must accept the netlist too, with the cells as Yosys understands them.
+        models = folder / "models.v"
+        run(["yosys", "-q", "-p", f"{library}write_verilog {models}"], timeout)
+        run(["iverilog", "-g2005", "-t", "null", "-s", top, netlist, models], timeout)
+    processes, renamed = folder / "source.il", folder / "source.v"
+    renamed.write_text(re.sub(r"\bfull_case\b", FULL_CASE, design.read_text(errors="replace")))
+    run(["yosys", "-q", "-p", f"read_verilog -I {includes} {renamed}; hierarchy -check -top {top}; "
+         f"write_rtlil {processes}"], timeout)
+    processes.write_text(unknown_without_match(processes.read_text()))
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        source = pool.submit(to_gates, f"read_rtlil {processes}", top, folder / "gold.json",
+                             timeout)
+        mapped = pool.submit(to_gates, f"{library}{reader} {netlist}", top,
+                             folder / "gate.json", timeout, "check -assert; ")
+        source, mapped = source.result(), mapped.result()
+    aig = Aig()
+    gold, gate = Design(source, aig), Design(mapped, aig)
+    pairs, registers = pair_up(gold, gate, aig)
+    holds = promises_hold(gold, aig) if promised else 1
+    known = [(a[0], b[0], aig.both(a[1] ^ 1, holds)) for _, a, b in pairs]
+    aig_files = folder / "gold.aig", folder / "gate.aig"
+    masks = [(aig.both(a, k), aig.both(b, k)) for a, b, k in known]
+    # The netlist itself must be known wherever the source is.
+    masks += [(0, aig.both(b[1], k)) for (_, _, b), (_, _, k) in zip(pairs, known)]
+    aig.write(aig_files[0], [a for a, _ in masks])
+    aig.write(aig_files[1], [b for _, b in masks])
+    command = f"cec -T {timeout} {aig_files[0]} {aig_files[1]}"
+    answer = run(["yosys-abc", "-c", command], timeout + 10)
+    detail = f"{len(pairs)} points, {registers} register bits"
+    if "Networks are equivalent" in answer:
+        return True, detail
+    wrong = [pairs[int(at) % len(pairs)][0] for at in re.findall(r"\bpo0*(\d+)", answer)]
+    wrong = list(dict.fromkeys(wrong))[:8]
+    if "NOT EQUIVALENT" in answer:
+        return False, f"different: {', '.join(wrong) or answer.strip()[-500:]} ({detail})"
+    return None, "undecided: " + answer.strip()[-200:]
+
+
+def top_of(path):
+    first = re.search(r"^// top: (\w+)", path.read_text(errors="replace"), re.M)
+    return first.group(1) if first else path.stem
+
+
+def check(job):
+    design, target, promised, options = job
+    liberty = target if isinstance(target, pathlib.Path) else None
+    label = f"{design.stem} {liberty.stem if liberty else f'lut{target}'}"
+    label += " promised" if promised else ""
+    start = time.time()
+    with tempfile.TemporaryDirectory() as folder:
+        folder = pathlib.Path(folder)
+        # Cells are written as Verilog, which the other proofs do not cover.
+        suffix = "v" if liberty and not options.sabotage else "json"
+        netlist, top = folder / f"netlist.{suffix}", top_of(design)
+        includes = design.parent
+        if not promised and PROMISE.search(design.read_text(errors="replace")):
+            exact = folder / design.name
+            exact.write_text(PROMISE.sub("keep_priority", design.read_text(errors="replace")))
+            design = exact
+        wanted = ["--liberty", liberty] if liberty else ["--lut", str(target)]
+        for pattern in options.dont_use if liberty else []:
+            wanted += ["--dont-use", pattern]
+        try:
+            run([options.ferrite, "synth", "-q", "-I", includes, design, "--top", top, "-o", netlist, *wanted],
+                options.timeout)
+            if options.sabotage:
+                sabotage(netlist)
+            equal, detail = prove(design, includes, top, netlist, liberty, folder, promised,
+                                  options.timeout)
+        except Mismatch as problem:
+            # A check that cannot run has not found the change either.
+            equal, detail = None, str(problem)
+        except subprocess.TimeoutExpired:
+            equal, detail = None, f"no answer after {options.timeout} s"
+    return label, equal is (not options.sabotage), detail, time.time() - start
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("designs", nargs="*", type=pathlib.Path)
+    parser.add_argument("--ferrite", default=ROOT / "target/release/ferrite")
+    parser.add_argument("--lut", type=int, nargs="*", default=[3, 4, 5, 6])
+    parser.add_argument("--liberty", type=pathlib.Path, nargs="*",
+                        default=[ROOT / "tests/liberty/tiny.lib"])
+    parser.add_argument("--dont-use", nargs="*", default=[])
+    parser.add_argument("--sabotage", action="store_true")
+    parser.add_argument("--timeout", type=int, default=50)
+    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    options = parser.parse_args()
+    designs = options.designs or sorted((ROOT / "tests/designs").glob("*.v"))
+    targets = [*options.lut, *(path.resolve() for path in options.liberty)]
+    jobs = [(design.resolve(), target, promised, options) for design in designs
+            for target in targets for promised in (False, True)
+            if not promised or PROMISE.search(design.read_text(errors="replace"))]
+    failures = 0
+    with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
+        for label, good, detail, seconds in pool.map(check, jobs):
+            failures += not good
+            print(f"{'ok' if good else 'FAILED':8} {label:32} {seconds:5.1f} s  {detail}", flush=True)
+    wanted = "changes found" if options.sabotage else "proven equal"
+    print(f"{len(jobs) - failures} of {len(jobs)} {wanted}")
+    return failures > 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

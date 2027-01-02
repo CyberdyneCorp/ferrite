@@ -1,0 +1,29 @@
+## ADDED Requirements
+
+### Requirement: Function is preserved
+Lowering and every optimization SHALL preserve the function of each output and of each register's next state, with `x` in the source allowed to take any value.
+
+#### Scenario: Independent check
+- **WHEN** a design of the test set is synthesized
+- **THEN** Yosys or ABC SHALL prove the result equivalent to the RTL
+
+### Requirement: Structural hashing
+The AIG SHALL NOT contain two AND nodes with the same pair of inputs, nor a node that a constant or equal input makes redundant.
+
+#### Scenario: Repeated logic
+- **WHEN** a design computes `a & b` in two places
+- **THEN** the AIG SHALL contain one node for both
+
+### Requirement: Registers keep their identity
+Each register bit of the RTL that reaches an output SHALL have one flip-flop in the result, with a name derived from the RTL name.
+
+#### Scenario: Register name
+- **WHEN** a design has `reg [3:0] count` that drives an output
+- **THEN** the result SHALL have four flip-flops whose names identify `count` and their bit
+
+### Requirement: Deterministic results
+The same input and options SHALL give byte-identical netlists on every run.
+
+#### Scenario: Repeated runs
+- **WHEN** a design is synthesized twice with the same options
+- **THEN** the netlist files SHALL be identical

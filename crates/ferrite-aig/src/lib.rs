@@ -1,0 +1,16 @@
+//! Logic as an and-inverter graph with flip-flops.
+//!
+//! [`lower`] turns the words of a [`ferrite_ir::Module`] into single bits. [`balance`] then
+//! restructures the logic for depth.
+
+mod arithmetic;
+mod balance;
+mod graph;
+mod lower;
+mod network;
+mod words;
+
+pub use balance::balance;
+pub use graph::{Aig, Lit};
+pub use lower::{LowerError, lower};
+pub use network::{Flop, Network, NetworkPort};

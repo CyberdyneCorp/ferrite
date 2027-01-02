@@ -1,0 +1,478 @@
+//! From words to bits.
+//!
+//! The first step builds all logic that is in use. Reading a wire gives a temporary input, as its
+//! driver may come later. The second step starts at the outputs, puts the drivers in place of these
+//! inputs, and so drops what nothing reads. Loops through logic show up there bit by bit.
+
+use std::fmt;
+
+use ferrite_ir::{Direction, Graph, Module, Op, Value};
+
+use crate::arithmetic::{add, divide, less, mul, sub};
+use crate::words::{Shift, insert, select, shift};
+use crate::{Aig, Flop, Lit, Network, NetworkPort};
+
+/// Why a module has no logic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LowerError {
+    /// A signal depends on itself without a register in between.
+    Loop {
+        /// The signals on the loop.
+        names: Vec<String>,
+    },
+    /// The design has too many bits.
+    TooLarge,
+}
+
+impl fmt::Display for LowerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Loop { names } => {
+                write!(f, "combinational loop through {}", names.join(", "))
+            }
+            Self::TooLarge => write!(f, "the design has too many bits"),
+        }
+    }
+}
+
+impl std::error::Error for LowerError {}
+
+/// Largest number of bits in all words of a design.
+const MAX_BITS: usize = 1 << 30;
+
+/// Builds the logic of a module.
+///
+/// # Errors
+///
+/// When the module has a combinational loop, or is too large.
+pub fn lower(module: &Module) -> Result<Network, LowerError> {
+    let mut draft = Draft::new(module)?;
+    for index in 0..module.graph.nodes().len() {
+        if draft.live[index] {
+            let bits = draft.operation(Value(index as u32));
+            draft.starts[index] = draft.bits.len() as u32;
+            draft.bits.extend(bits);
+        }
+    }
+    draft.connect_wires();
+    Resolver::new(&draft).run()
+}
+
+/// What an input of the draft stands for.
+#[derive(Clone, Copy)]
+enum Source {
+    Port { port: u32, bit: u32 },
+    Register { register: u32, bit: u32 },
+    Wire { wire: u32, bit: u32 },
+}
+
+struct Draft<'a> {
+    module: &'a Module,
+    aig: Aig,
+    live: Vec<bool>,
+    /// Where the bits of each value start in `bits`.
+    starts: Vec<u32>,
+    bits: Vec<Lit>,
+    /// What each input of `aig` stands for.
+    sources: Vec<Source>,
+    /// The driver of each bit of each wire.
+    wires: Vec<Vec<Lit>>,
+}
+
+impl<'a> Draft<'a> {
+    fn new(module: &'a Module) -> Result<Self, LowerError> {
+        let live = find_live(module);
+        let nodes = module.graph.nodes().iter().zip(&live);
+        let bits = nodes.filter(|(_, live)| **live).map(|(node, _)| node.width as usize);
+        if bits.sum::<usize>() > MAX_BITS {
+            return Err(LowerError::TooLarge);
+        }
+        Ok(Self {
+            module,
+            aig: Aig::default(),
+            starts: vec![0; live.len()],
+            live,
+            bits: Vec::new(),
+            sources: Vec::new(),
+            wires: Vec::new(),
+        })
+    }
+
+    fn graph(&self) -> &'a Graph {
+        &self.module.graph
+    }
+
+    fn word(&self, value: Value) -> Vec<Lit> {
+        let start = self.starts[value.0 as usize] as usize;
+        self.bits[start..start + self.graph().width(value) as usize].to_vec()
+    }
+
+    fn bit(&self, value: Value) -> Lit {
+        self.bits[self.starts[value.0 as usize] as usize]
+    }
+
+    fn add_inputs(&mut self, width: u32, source: impl Fn(u32) -> Source) -> Vec<Lit> {
+        (0..width)
+            .map(|bit| {
+                self.sources.push(source(bit));
+                self.aig.add_input()
+            })
+            .collect()
+    }
+
+    fn operation(&mut self, value: Value) -> Vec<Lit> {
+        let node = self.graph().node(value);
+        match node.op {
+            Op::Constant(_) => self.constant(value),
+            Op::Wire(wire) => self.add_inputs(node.width, |bit| Source::Wire { wire: wire.0, bit }),
+            Op::Register(register) => {
+                self.add_inputs(node.width, |bit| Source::Register { register: register.0, bit })
+            }
+            Op::Input(port) => self.add_inputs(node.width, |bit| Source::Port { port, bit }),
+            Op::Not(a) => self.word(a).iter().map(|&bit| !bit).collect(),
+            Op::And(a, b) => self.bitwise(a, b, Aig::and),
+            Op::Or(a, b) => self.bitwise(a, b, Aig::or),
+            Op::Xor(a, b) => self.bitwise(a, b, Aig::xor),
+            Op::ReduceAnd(a) => vec![self.reduce(a, Lit::TRUE, Aig::and)],
+            Op::ReduceOr(a) => vec![self.reduce(a, Lit::FALSE, Aig::or)],
+            Op::ReduceXor(a) => vec![self.reduce(a, Lit::FALSE, Aig::xor)],
+            Op::Concat(list) => {
+                self.graph().list(list).iter().flat_map(|&part| self.word(part)).collect()
+            }
+            Op::Slice { of, lo } => {
+                let start = self.starts[of.0 as usize] as usize + lo as usize;
+                self.bits[start..start + node.width as usize].to_vec()
+            }
+            Op::SignExtend(a) => {
+                let mut bits = self.word(a);
+                bits.resize(node.width as usize, bits.last().copied().unwrap_or(Lit::FALSE));
+                bits
+            }
+            Op::Mux { select, when_true, when_false } => {
+                let select = self.bit(select);
+                self.bitwise(when_true, when_false, |aig, high, low| aig.mux(select, high, low))
+            }
+            Op::OneHotMux(list) => self.one_hot_mux(self.graph().list(list)),
+            _ => self.arithmetic(node.op, node.width as usize),
+        }
+    }
+
+    fn arithmetic(&mut self, op: Op, width: usize) -> Vec<Lit> {
+        match op {
+            Op::Add(a, b) => self.binary(a, b, |aig, a, b| add(aig, a, b, Lit::FALSE)),
+            Op::Sub(a, b) => self.binary(a, b, sub),
+            Op::Mul(a, b) => self.binary(a, b, mul),
+            Op::Divide(a, b) => self.binary(a, b, divide).0,
+            Op::Remainder(a, b) => self.binary(a, b, divide).1,
+            Op::Less(a, b) => vec![self.binary(a, b, less)],
+            Op::Equal(a, b) => {
+                let differ = self.bitwise(a, b, Aig::xor);
+                vec![!self.aig.reduce(&differ, Lit::FALSE, Aig::or)]
+            }
+            Op::ShiftLeft(a, by) => self.shift(a, by, Shift::Left, false),
+            Op::ShiftRight(a, by) => self.shift(a, by, Shift::Right, false),
+            Op::ShiftRightSigned(a, by) => self.shift(a, by, Shift::Right, true),
+            Op::Select { of, index, stride } => {
+                let (word, index) = (self.word(of), self.word(index));
+                select(&mut self.aig, &word, &index, stride as usize, width)
+            }
+            Op::Insert { of, index, data, stride, lo } => {
+                let (word, index, data) = (self.word(of), self.word(index), self.word(data));
+                insert(&mut self.aig, &word, &index, &data, stride as usize, lo as usize)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn binary<T>(
+        &mut self,
+        a: Value,
+        b: Value,
+        f: impl FnOnce(&mut Aig, &[Lit], &[Lit]) -> T,
+    ) -> T {
+        let (a, b) = (self.word(a), self.word(b));
+        f(&mut self.aig, &a, &b)
+    }
+
+    fn reduce(&mut self, a: Value, empty: Lit, f: fn(&mut Aig, Lit, Lit) -> Lit) -> Lit {
+        let word = self.word(a);
+        self.aig.reduce(&word, empty, f)
+    }
+
+    fn constant(&self, value: Value) -> Vec<Lit> {
+        let Some(bits) = self.graph().constant_of(value) else { return Vec::new() };
+        (0..bits.width()).map(|at| bits.get(at).map_or(Lit::UNKNOWN, Lit::constant)).collect()
+    }
+
+    fn bitwise(
+        &mut self,
+        a: Value,
+        b: Value,
+        mut f: impl FnMut(&mut Aig, Lit, Lit) -> Lit,
+    ) -> Vec<Lit> {
+        let (a, b) = (self.word(a), self.word(b));
+        a.iter().zip(&b).map(|(&a, &b)| f(&mut self.aig, a, b)).collect()
+    }
+
+    fn shift(&mut self, a: Value, amount: Value, direction: Shift, signed: bool) -> Vec<Lit> {
+        let (word, amount) = (self.word(a), self.word(amount));
+        let fill = word.last().copied().filter(|_| signed).unwrap_or(Lit::FALSE);
+        shift(&mut self.aig, &word, &amount, direction, fill)
+    }
+
+    fn one_hot_mux(&mut self, list: &[Value]) -> Vec<Lit> {
+        let default = self.word(list[0]);
+        let arms: Vec<(Lit, Vec<Lit>)> = list[1..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|arm| (self.bit(arm[0]), self.word(arm[1])))
+            .collect();
+        let selects: Vec<Lit> = arms.iter().map(|arm| arm.0).collect();
+        let none = !self.aig.reduce(&selects, Lit::FALSE, Aig::or);
+        let mut out = Vec::with_capacity(default.len());
+        for (at, &default) in default.iter().enumerate() {
+            let mut terms: Vec<Lit> = Vec::with_capacity(arms.len() + 1);
+            for (select, word) in arms.iter().filter(|(_, word)| word[at] != Lit::UNKNOWN) {
+                terms.push(self.aig.and(*select, word[at]));
+            }
+            if default != Lit::UNKNOWN {
+                terms.push(self.aig.and(none, default));
+            }
+            out.push(self.aig.reduce(&terms, Lit::UNKNOWN, Aig::or));
+        }
+        out
+    }
+
+    fn connect_wires(&mut self) {
+        for wire in &self.module.wires {
+            let mut bits = vec![Lit::UNKNOWN; wire.width as usize];
+            for driver in &wire.drivers {
+                if self.live[driver.value.0 as usize] {
+                    let word = self.word(driver.value);
+                    let lo = driver.lo as usize;
+                    bits[lo..lo + word.len()].copy_from_slice(&word);
+                }
+            }
+            self.wires.push(bits);
+        }
+    }
+}
+
+/// Finds the operations that an output port depends on.
+fn find_live(module: &Module) -> Vec<bool> {
+    let graph = &module.graph;
+    let mut live = vec![false; graph.nodes().len()];
+    let mut stack: Vec<Value> = module.ports.iter().filter_map(|port| port.value).collect();
+    while let Some(value) = stack.pop() {
+        if std::mem::replace(&mut live[value.0 as usize], true) {
+            continue;
+        }
+        graph.for_operands(value, |operand| stack.push(operand));
+        match graph.node(value).op {
+            Op::Wire(wire) => {
+                let wire = &module.wires[wire.0 as usize];
+                stack.extend(wire.drivers.iter().map(|driver| driver.value));
+            }
+            Op::Register(register) => {
+                let register = &module.registers[register.0 as usize];
+                stack.extend([register.clock, register.next]);
+                stack.extend(register.enable);
+                stack.extend(register.async_reset.iter().map(|reset| reset.active));
+                stack.extend(register.sync_reset.iter().map(|reset| reset.active));
+            }
+            _ => {}
+        }
+    }
+    live
+}
+
+/// Marks a node whose fan-in is being resolved.
+const PENDING: Lit = Lit::UNKNOWN;
+
+/// Copies the draft from the outputs on.
+struct Resolver<'a> {
+    draft: &'a Draft<'a>,
+    /// For each node of the draft its position in the list of inputs.
+    input_index: Vec<u32>,
+    /// The new literal of each node of the draft.
+    done: Vec<Option<Lit>>,
+    /// Nodes of which the value is asked for while it is computed.
+    pending: Vec<bool>,
+    out: Network,
+    /// Registers of the draft in use, as register and bit, in the order of `out.flops`.
+    flops: Vec<(u32, u32)>,
+}
+
+impl<'a> Resolver<'a> {
+    fn new(draft: &'a Draft<'a>) -> Self {
+        let mut input_index = vec![0; draft.aig.len()];
+        for (index, &node) in draft.aig.inputs().iter().enumerate() {
+            input_index[node as usize] = index as u32;
+        }
+        let mut done = vec![None; draft.aig.len()];
+        done[0] = Some(Lit::FALSE);
+        let pending = vec![false; draft.aig.len()];
+        let out = Network { name: draft.module.name.clone(), ..Network::default() };
+        Self { draft, input_index, done, pending, out, flops: Vec::new() }
+    }
+
+    fn run(mut self) -> Result<Network, LowerError> {
+        self.add_ports();
+        for (index, port) in self.draft.module.ports.iter().enumerate() {
+            let Some(value) = port.value.filter(|_| port.direction == Direction::Output) else {
+                continue;
+            };
+            let bits = self.draft.word(value);
+            let bits: Result<_, _> = bits.iter().map(|&bit| self.settle(bit)).collect();
+            self.out.ports[index].bits = bits?;
+        }
+        // New flip-flops join the list while the inputs of earlier ones are resolved.
+        let mut next = 0;
+        while next < self.flops.len() {
+            self.finish_flop(next)?;
+            next += 1;
+        }
+        Ok(self.out)
+    }
+
+    fn add_ports(&mut self) {
+        for port in &self.draft.module.ports {
+            let width = if port.direction == Direction::Input { port.width } else { 0 };
+            let bits = (0..width).map(|_| self.out.aig.add_input()).collect();
+            self.out.ports.push(NetworkPort {
+                name: port.name.clone(),
+                direction: port.direction,
+                offset: port.offset,
+                ascending: port.ascending,
+                bits,
+            });
+        }
+    }
+
+    /// The literal for a sink, where an unknown bit becomes 0.
+    fn settle(&mut self, lit: Lit) -> Result<Lit, LowerError> {
+        let lit = self.resolve(lit)?;
+        Ok(if lit == Lit::UNKNOWN { Lit::FALSE } else { lit })
+    }
+
+    fn finish_flop(&mut self, index: usize) -> Result<(), LowerError> {
+        let (register, bit) = self.flops[index];
+        let register = &self.draft.module.registers[register as usize];
+        let data = self.draft.word(register.next)[bit as usize];
+        self.out.flops[index].data = self.settle(data)?;
+        self.out.flops[index].clock = self.settle(self.draft.bit(register.clock))?;
+        if let Some(reset) = &register.async_reset {
+            let active = self.settle(self.draft.bit(reset.active))?;
+            self.out.flops[index].async_reset = reset.value.get(bit).map(|value| (active, value));
+        }
+        if let Some(reset) = &register.sync_reset {
+            let active = self.settle(self.draft.bit(reset.active))?;
+            self.out.flops[index].sync_reset = reset.value.get(bit).map(|value| (active, value));
+        }
+        if let Some(enable) = register.enable {
+            self.out.flops[index].enable = Some(self.settle(self.draft.bit(enable))?);
+        }
+        Ok(())
+    }
+
+    fn known(&self, lit: Lit) -> Option<Lit> {
+        if lit == Lit::UNKNOWN {
+            return Some(lit);
+        }
+        self.done[lit.node() as usize].map(|done| done.flip(lit.inverted()))
+    }
+
+    fn resolve(&mut self, lit: Lit) -> Result<Lit, LowerError> {
+        let mut stack = vec![lit.node()];
+        if lit == Lit::UNKNOWN {
+            stack.clear();
+        }
+        while let Some(&node) = stack.last() {
+            if self.done[node as usize].is_some() {
+                stack.pop();
+                continue;
+            }
+            let missing = self.step(node);
+            if missing.is_empty() {
+                self.pending[node as usize] = false;
+                stack.pop();
+                continue;
+            }
+            self.pending[node as usize] = true;
+            if missing.iter().any(|&fanin| self.pending[fanin as usize]) {
+                return Err(self.report_loop(&stack, &missing));
+            }
+            stack.extend(missing);
+        }
+        Ok(self.known(lit).unwrap_or(PENDING))
+    }
+
+    /// Computes a node, or returns what it still needs.
+    fn step(&mut self, node: u32) -> Vec<u32> {
+        let draft = self.draft;
+        let result = if let Some([a, b]) = draft.aig.fanins(node) {
+            match (self.known(a), self.known(b)) {
+                (Some(a), Some(b)) => self.out.aig.and(a, b),
+                (Some(Lit::FALSE), _) | (_, Some(Lit::FALSE)) => Lit::FALSE,
+                (None, _) => return vec![a.node()],
+                (_, None) => return vec![b.node()],
+            }
+        } else {
+            match draft.sources[self.input_index[node as usize] as usize] {
+                Source::Port { port, bit } => self.out.ports[port as usize].bits[bit as usize],
+                Source::Register { register, bit } => self.add_flop(register, bit),
+                Source::Wire { wire, bit } => {
+                    let driver = draft.wires[wire as usize][bit as usize];
+                    match self.known(driver) {
+                        Some(lit) => lit,
+                        None => return vec![driver.node()],
+                    }
+                }
+            }
+        };
+        self.done[node as usize] = Some(result);
+        Vec::new()
+    }
+
+    fn add_flop(&mut self, register: u32, bit: u32) -> Lit {
+        let output = self.out.aig.add_input();
+        let source = &self.draft.module.registers[register as usize];
+        self.flops.push((register, bit));
+        self.out.flops.push(Flop {
+            name: source.names[bit as usize].clone(),
+            output,
+            data: Lit::FALSE,
+            clock: Lit::FALSE,
+            falling: source.falling,
+            async_reset: None,
+            sync_reset: None,
+            enable: None,
+            initial: source.initial.as_ref().and_then(|bits| bits.get(bit)),
+        });
+        output
+    }
+
+    fn report_loop(&self, stack: &[u32], missing: &[u32]) -> LowerError {
+        let start = stack.iter().position(|node| missing.contains(node)).unwrap_or(0);
+        let mut names: Vec<String> = Vec::new();
+        for &node in &stack[start..] {
+            if !self.pending[node as usize] || self.draft.aig.fanins(node).is_some() {
+                continue;
+            }
+            let source = self.draft.sources[self.input_index[node as usize] as usize];
+            if let Source::Wire { wire, bit } = source {
+                let wire = &self.draft.module.wires[wire as usize];
+                let name = if wire.width == 1 {
+                    format!("`{}`", wire.name)
+                } else {
+                    format!("bit {bit} of `{}`", wire.name)
+                };
+                if !names.contains(&name) && names.len() < 8 {
+                    names.push(name);
+                }
+            }
+        }
+        LowerError::Loop { names }
+    }
+}

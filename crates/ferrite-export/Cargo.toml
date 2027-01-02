@@ -1,0 +1,19 @@
+[package]
+name = "ferrite-export"
+description = "Netlist writers of the Ferrite synthesis tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrite-ir.workspace = true
+ferrite-map.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

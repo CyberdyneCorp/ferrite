@@ -1,0 +1,74 @@
+# User guide
+
+## Use
+
+```sh
+cargo build --release
+
+# LUTs with 3 to 6 inputs, as JSON for Yosys and nextpnr
+ferrite synth cpu.v --top cpu --lut 4 -o cpu.json
+
+# Cells of a Liberty file, as Verilog or JSON
+ferrite synth cpu.v --top cpu --liberty sky130.lib --dont-use '*lpflow*' -o cpu_mapped.v
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--top NAME` | Top module. Needed when several modules are not used by others |
+| `--lut K` or `--liberty FILE` | What to map to. One of them is required |
+| `--dont-use PATTERN` | Leaves out cells by name. `*` stands for any text. May be repeated |
+| `-o FILE` | Netlist. The ending `.json` or `.v` decides the format; LUTs need `.json` |
+| `--stats FILE` | Cell counts, area, depth and the time of each step, as JSON |
+| `-D NAME[=VALUE]`, `-I DIRECTORY` | Macros and directories for `` `include `` |
+| `-q` | Prints only problems |
+
+On an error the program ends with a nonzero status and leaves existing output files as they were.
+
+## Verilog
+
+Ferrite reads the synthesizable part of Verilog-2005: modules and parameters, `generate`, continuous
+assignments, gates, combinational and clocked `always` blocks, functions, tasks, `case`, `casez`,
+`casex`, loops with constant bounds, arrays, signed arithmetic and the preprocessor. The whole design
+becomes one flat module.
+
+These have no effect on hardware and are ignored: delays, `specify` blocks, and system tasks such as
+`$display`. An `initial` block that gives registers constant values sets their value at power-on. LUT
+netlists keep it. Cells of a library cannot, and Ferrite warns about that.
+
+Everything else is an error with its place in the source. Most likely to matter:
+
+- `inout` ports and values of `z`
+- arrays of instances or gates, and user-defined primitives
+- SystemVerilog and VHDL
+- signals that need a latch, as they are usually mistakes
+- logic loops without a register
+
+Arrays become registers, as there is no block RAM yet. Large memories are therefore expensive.
+
+## Differences from Yosys
+
+- **`x` is a free choice.** Ferrite uses it to make logic smaller. The result is then 0 or 1, but not
+  a particular one.
+- **`full_case` and `parallel_case` are believed.** If no arm matches, or several do, the result is
+  any value. Yosys behaves alike, but may choose another value.
+- **Latches are errors.** Yosys builds them.
+- **Clock gating and flip-flops with scan** are not used.
+
+## As a library
+
+The crate `ferrite-synth` works on texts in memory and needs no files, clocks or threads, so it also
+builds for browsers with `--target wasm32-unknown-unknown`. Deeply nested sources need a large stack:
+the program uses 256 MB, and a browser build should set one with
+`-C link-arg=-zstack-size=67108864`. There is no JavaScript interface yet.
+
+## Checking results
+
+`just equivalence` proves with Yosys and ABC that the netlists of all test designs match their
+source, and then that the proof fails for netlists with one wrong cell. To prove your own design:
+
+```sh
+python3 tools/equiv.py cpu.v --lut 4 --liberty
+```
+
+Registers keep their names, so the proof compares the logic between them. It needs one source file
+whose top module has the name of the file, or a comment `// top: name`.

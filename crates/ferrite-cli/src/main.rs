@@ -1,0 +1,44 @@
+//! The `ferrite` program.
+
+mod synth;
+
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+/// Logic synthesis: from Verilog to netlists for FPGAs and chips.
+#[derive(Parser)]
+#[command(version)]
+struct Arguments {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Synthesize a design.
+    Synth(synth::Arguments),
+}
+
+/// Deeply nested sources need more stack than the main thread has.
+const STACK_SIZE: usize = 256 << 20;
+
+fn main() -> ExitCode {
+    let Command::Synth(arguments) = Arguments::parse().command;
+    let worker = std::thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(move || synth::run(&arguments))
+        .map(std::thread::JoinHandle::join);
+    match worker {
+        Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
+        Ok(Ok(Err(message))) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+        Ok(Err(_)) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("error: cannot start: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+      - run: cargo +stable fmt --all --check
+      - run: cargo +stable clippy --workspace --all-targets -- -D warnings
+      - run: cargo +stable test --workspace
+      - run: cargo +stable build -p ferrite-synth --target wasm32-unknown-unknown
+
+  minimum-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.88.0 --profile minimal
+      - run: cargo +1.88.0 check --workspace --all-targets
+
+  specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g @fission-ai/openspec@2.5.0
+      - run: openspec validate --all --strict
+
+  equivalence:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: designs
+            arguments: ""
+          - name: sabotage
+            arguments: "--sabotage --lut 4"
+          - name: picorv32
+            arguments: "target/external/picorv32.v --lut 4 6 --liberty target/external/sky130_fd_sc_hd__tt_025C_1v80.lib --dont-use *lpflow*"
+    name: equivalence (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v4
+      # Yosys, ABC and Icarus Verilog. The Yosys of Ubuntu is too old for the scripts.
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+      - run: cargo build --release
+      - run: python3 tools/fetch.py
+        if: matrix.name == 'picorv32'
+      - run: set -f; python3 tools/equiv.py --timeout 300 --jobs 2 ${{ matrix.arguments }}

@@ -1,0 +1,20 @@
+[package]
+name = "ferrite-synth"
+description = "Logic synthesis from Verilog to netlists, as a library without access to files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrite-aig.workspace = true
+ferrite-base.workspace = true
+ferrite-export.workspace = true
+ferrite-ir.workspace = true
+ferrite-liberty.workspace = true
+ferrite-map.workspace = true
+ferrite-verilog.workspace = true

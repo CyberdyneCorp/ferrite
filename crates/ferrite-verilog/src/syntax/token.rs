@@ -1,0 +1,51 @@
+//! Tokens.
+
+use ferrite_base::{Span, Symbol};
+
+/// Punctuation, as its characters in a number, the first in the highest byte.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct Punct(pub(crate) u32);
+
+/// The [`Punct`] of up to four characters.
+pub(crate) const fn p(text: &str) -> Punct {
+    let bytes = text.as_bytes();
+    let mut code = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        code = code << 8 | bytes[at] as u32;
+        at += 1;
+    }
+    Punct(code)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TokenKind {
+    Name(Symbol),
+    Keyword(Symbol),
+    /// A name after `$`, which the symbol includes.
+    System(Symbol),
+    /// Decimal digits without a base.
+    Decimal(Symbol),
+    /// Digits with a base, as `'sh1f`. The symbol has the lower-case digits without underscores.
+    Based {
+        base: u8,
+        signed: bool,
+        digits: Symbol,
+    },
+    /// A number with a point or an exponent.
+    Real,
+    /// Text between quotes, with escapes resolved.
+    Text(Symbol),
+    Punct(Punct),
+    /// A directive or macro name after a backtick.
+    Directive(Symbol),
+    /// End of a line, only while a directive is read.
+    Newline,
+    End,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Token {
+    pub(crate) kind: TokenKind,
+    pub(crate) span: Span,
+}
