@@ -138,7 +138,9 @@ proptest! {
         for (at, from, kind) in changes {
             let (at, piece) = (at.index(list.len()), original[from.index(original.len())]);
             match kind {
-                0 => { list.remove(at); }
+                // One piece must stay, as the next change needs a place.
+                0 if list.len() > 1 => { list.remove(at); }
+                0 => {}
                 1 => list.insert(at, piece),
                 2 => list[at] = piece,
                 _ => list.truncate(at.max(1)),
