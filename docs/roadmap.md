@@ -30,6 +30,9 @@ adds buffers and clock gates, and chooses strengths. Clock periods are 39 to 54 
 area. LibreLane finishes the layout of PicoRV32 without errors at 20 ns. At 5 ns, its layout is 29 % faster than with
 Yosys, in the same area.
 
+M6 has started: designs in VHDL-2008 synthesize, and 17 test designs are proved equal to what GHDL reads. What is left is
+designs that mix VHDL with Verilog, and the constructs that the [user guide](user-guide.md#vhdl) lists as missing.
+
 M5 may move before M3 and M4 if users need SystemVerilog sooner.
 
 T1 is done. Starting runs when a file changes, and browsing the netlist, may follow. The libraries stay
