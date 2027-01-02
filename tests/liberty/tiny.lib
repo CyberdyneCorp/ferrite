@@ -14,6 +14,9 @@ library (tiny) {
 
   cell (DFFE)  { area : 14; ff (IQ, IQN) { clocked_on : "!CKN"; next_state : "(D & !EN) | (IQ & EN)"; }
     pin (CKN) { direction : input; clock : true; } pin (D) { direction : input; } pin (EN) { direction : input; } pin (Q) { direction : output; function : "IQ"; } }
+  cell (ICG)   { area : 8; clock_gating_integrated_cell : "latch_posedge";
+    pin (CP) { direction : input; clock : true; clock_gate_clock_pin : true; } pin (E) { direction : input; clock_gate_enable_pin : true; }
+    pin (Q) { direction : output; clock_gate_out_pin : true; state_function : "CP * M0"; } }
   cell (MUX4)  { area : 7; pin (A) { direction : input; } pin (B) { direction : input; } pin (C) { direction : input; } pin (D) { direction : input; }
     pin (S) { direction : input; } pin (T) { direction : input; } pin (Y) { direction : output; function : "(A & !S & !T) | (B & S & !T) | (C & !S & T) | (D & S & T)"; } }
 }

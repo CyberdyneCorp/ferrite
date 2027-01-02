@@ -38,6 +38,10 @@ pub(crate) struct Job {
     /// Cells that one signal may drive, except a clock. Default: 10 with --for-layout, else any number.
     #[arg(long, value_name = "N", requires = "liberty", value_parser = clap::value_parser!(u32).range(2..))]
     max_fanout: Option<u32>,
+    /// Stop the clock of flip-flops that share an enable, if there are at least N. Default: 4.
+    #[arg(long, value_name = "N", requires = "liberty", num_args = 0..=1, require_equals = true,
+        default_missing_value = "4", value_parser = clap::value_parser!(u32).range(1..))]
+    clock_gates: Option<u32>,
     /// Define a macro.
     #[arg(short = 'D', value_name = "NAME[=VALUE]")]
     defines: Vec<String>,
@@ -167,6 +171,7 @@ impl Job {
             output_load: self.output_load,
             period: self.period,
             max_fanout: self.max_fanout.map(|fanout| fanout as usize),
+            clock_gates: self.clock_gates.map(|smallest| smallest as usize),
             for_layout: self.for_layout,
         };
         let result = synthesize(module, settings, &mut |stage| clock.lap(stage.name()));

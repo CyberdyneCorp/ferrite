@@ -6,10 +6,11 @@
 use std::fmt;
 use std::sync::Arc;
 
-use ferrite_aig::{Aig, Lit, Network};
+use ferrite_aig::{Aig, Block, Lit, Network};
 use ferrite_ir::Direction;
 use ferrite_liberty::Library;
 
+use crate::clock_gates::CLOCK_GATE;
 use crate::flops::{ChosenFlop, choose_flop};
 use crate::luts::count_fanouts;
 use crate::matching::{MAX_INPUTS, Match, Matcher};
@@ -34,6 +35,8 @@ pub enum MapError {
     NoBuffer,
     /// The library has no cell that gives a constant.
     NoTie,
+    /// The library has no clock gate.
+    NoClockGate,
     /// The library has no flip-flop for a register.
     NoFlipFlop {
         /// Name of the register.
@@ -52,6 +55,7 @@ impl fmt::Display for MapError {
                 write!(f, "the library has no buffer, which outputs for a layout need")
             }
             Self::NoTie => write!(f, "the library has no cell for constants, which a layout needs"),
+            Self::NoClockGate => write!(f, "the library has no clock gate that can be used"),
             Self::NoFlipFlop { register, kind } => {
                 write!(f, "the library has no flip-flop {kind}, which `{register}` needs")
             }
@@ -192,7 +196,8 @@ impl<'a> Mapper<'a> {
     fn sinks(&self) -> Vec<Lit> {
         let outputs = self.network.ports.iter().filter(|p| p.direction == Direction::Output);
         let outputs = outputs.flat_map(|port| port.bits.iter().copied());
-        outputs.chain(self.flops.iter().flat_map(ChosenFlop::inputs)).collect()
+        let flops = self.flops.iter().flat_map(ChosenFlop::inputs);
+        outputs.chain(flops).chain(self.network.blocks.iter().flat_map(Block::sinks)).collect()
     }
 
     fn nodes(&self) -> impl DoubleEndedIterator<Item = u32> + use<'a> {
@@ -468,6 +473,7 @@ impl<'a> Writer<'a> {
             }
         }
         self.add_flops();
+        self.add_clock_gates();
         for port in &self.mapper.network.ports {
             self.out.ports.push(NetlistPort {
                 name: port.name.clone(),
@@ -540,6 +546,25 @@ impl<'a> Writer<'a> {
                 output: (cell.outputs[chosen.output].0.as_str().into(), output),
             };
             self.push("ff", kind, cell.area);
+        }
+    }
+
+    fn add_clock_gates(&mut self) {
+        let gates = &self.library.clock_gates;
+        let Some(gate) = gates.iter().min_by(|a, b| a.area.total_cmp(&b.area)) else { return };
+        for block in self.mapper.network.blocks.iter().filter(|block| block.kind == CLOCK_GATE) {
+            let (inputs, outputs) = (&block.inputs, &block.outputs);
+            let net = |pins: &[(&str, Vec<Lit>)], at: usize| self.nets[phase(pins[at].1[0])];
+            let kind = CellKind::Library {
+                cell: gate.name.as_str().into(),
+                inputs: vec![
+                    (gate.clock.as_str().into(), net(inputs, 0)),
+                    (gate.enable.as_str().into(), net(inputs, 1)),
+                ],
+                output: (gate.output.as_str().into(), net(outputs, 0)),
+            };
+            self.out.cells.push(Cell { name: block.name.clone(), kind });
+            self.out.area += gate.area;
         }
     }
 

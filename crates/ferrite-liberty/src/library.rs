@@ -58,6 +58,21 @@ pub struct FlipFlop {
     pub enable: Option<(String, bool)>,
 }
 
+/// A cell that passes a clock only if an input was 1 while the clock was low.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClockGate {
+    /// Name of the cell.
+    pub name: String,
+    /// Area in the unit of the library.
+    pub area: f64,
+    /// Name of the clock input.
+    pub clock: String,
+    /// Name of the input that lets the clock pass.
+    pub enable: String,
+    /// Name of the output.
+    pub output: String,
+}
+
 /// A cell library.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Library {
@@ -67,6 +82,8 @@ pub struct Library {
     pub gates: Vec<Gate>,
     /// Flip-flops.
     pub flip_flops: Vec<FlipFlop>,
+    /// Cells that stop a clock.
+    pub clock_gates: Vec<ClockGate>,
     /// Cells that give a constant.
     pub ties: Vec<Tie>,
     /// How long the gates and flip-flops take, by name. Cells without such data are missing.
@@ -92,9 +109,9 @@ impl Library {
             let Some(name) = cell.names.first() else { continue };
             let forbidden = cell.attribute("dont_use").is_some_and(|value| value == "true");
             if !forbidden && !exclude(name) {
-                let known = library.gates.len() + library.flip_flops.len();
+                let known = library.timed_cells();
                 library.add_cell(name, cell);
-                if library.gates.len() + library.flip_flops.len() > known
+                if library.timed_cells() > known
                     && let Some(timing) = CellTiming::of(cell, &group, units)
                 {
                     library.timing.insert((*name).to_owned(), timing);
@@ -104,12 +121,21 @@ impl Library {
         Ok(library)
     }
 
+    fn timed_cells(&self) -> usize {
+        self.gates.len() + self.flip_flops.len() + self.clock_gates.len()
+    }
+
     fn add_cell(&mut self, name: &str, cell: &Group) {
         let area = cell.attribute("area").and_then(|area| area.parse().ok()).unwrap_or(0.0);
+        if let Some(kind) = cell.attribute("clock_gating_integrated_cell") {
+            // Others have inputs for tests, or keep the clock high while they stop it.
+            if kind == "latch_posedge" {
+                self.clock_gates.extend(clock_gate(name, area, cell));
+            }
+            return;
+        }
         let special = ["latch", "statetable", "ff_bank", "bus"];
-        if cell.groups.iter().any(|group| special.contains(&group.kind))
-            || cell.attribute("clock_gating_integrated_cell").is_some()
-        {
+        if cell.groups.iter().any(|group| special.contains(&group.kind)) {
             return;
         }
         let of_direction = |direction: &'static str| {
@@ -141,6 +167,25 @@ fn tie(name: &str, area: f64, pin: &Group) -> Option<Tie> {
         _ => return None,
     };
     Some(Tie { name: name.to_owned(), area, output: (*pin.names.first()?).to_owned(), value })
+}
+
+fn clock_gate(name: &str, area: f64, cell: &Group) -> Option<ClockGate> {
+    let pin = |role| {
+        let mut pins = cell.groups_of("pin").filter(|pin| pin.attribute(role) == Some("true"));
+        pins.next()?.names.first().map(|&name| name.to_owned())
+    };
+    let inputs = cell.groups_of("pin").filter(|pin| pin.attribute("direction") == Some("input"));
+    // An input without a known role could not be connected.
+    if inputs.count() != 2 {
+        return None;
+    }
+    Some(ClockGate {
+        name: name.to_owned(),
+        area,
+        clock: pin("clock_gate_clock_pin")?,
+        enable: pin("clock_gate_enable_pin")?,
+        output: pin("clock_gate_out_pin")?,
+    })
 }
 
 fn gate(name: &str, area: f64, inputs: Vec<String>, outputs: &[&Group]) -> Option<Gate> {
@@ -268,6 +313,19 @@ library ("demo") {
     pin (CK) { direction : input; }
     pin (Q) { direction : output; function : "IQ"; }
   }
+  cell (icg) {
+    area : 17; clock_gating_integrated_cell : "latch_posedge";
+    pin (CK) { direction : input; clock_gate_clock_pin : "true"; }
+    pin (E) { direction : input; clock_gate_enable_pin : true; }
+    pin (G) { direction : output; clock_gate_out_pin : true; state_function : "CK * M0"; }
+  }
+  cell (icg_scan) {
+    area : 20; clock_gating_integrated_cell : "latch_posedge";
+    pin (CK) { direction : input; clock_gate_clock_pin : true; }
+    pin (E) { direction : input; clock_gate_enable_pin : true; }
+    pin (SE) { direction : input; }
+    pin (G) { direction : output; clock_gate_out_pin : true; }
+  }
 }
 "#;
 
@@ -283,6 +341,9 @@ library ("demo") {
         assert_eq!(flop.clear, Some(("RB".into(), true)));
         assert_eq!((enabled.data.as_str(), &enabled.enable), ("D", &Some(("EN".into(), true))));
         assert_eq!(flop.outputs, [("Q".into(), false), ("QN".into(), true)]);
+        let [gate] = &library.clock_gates[..] else { unreachable!("one can be used") };
+        let pins = [&gate.name, &gate.clock, &gate.enable, &gate.output].map(String::as_str);
+        assert_eq!(pins, ["icg", "CK", "E", "G"]);
     }
 
     #[test]

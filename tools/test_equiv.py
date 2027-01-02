@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from equiv import EQUAL, first_proof, sabotage
+from equiv import EQUAL, Aig, Design, Mismatch, clock_gates_of, first_proof, sabotage
 
 
 def shell(script):
@@ -47,6 +47,39 @@ class Sabotage(unittest.TestCase):
                 sabotage(path)
                 after = json.loads(path.read_text())["modules"]["top"]
             self.assertEqual(after["ports"]["y"]["bits"], [changed])
+
+
+class ClockGates(unittest.TestCase):
+    GATES = {"icg": ("CP", "E", "G")}
+
+    def design(self, flop, extra=()):
+        """A flip-flop behind a gate."""
+        cells = {"g": {"type": "icg", "connections": {"CP": [2], "E": [3], "G": [4]}},
+                 "f": {"type": flop, "connections": {"C": [4], "D": [5], "Q": [6]}}, **dict(extra)}
+        ports = {name: {"direction": "input", "bits": [bit]} for name, bit in (("clk", 2), ("en", 3), ("d", 5))}
+        nets = {"q": {"bits": [6]}, **{name: {"bits": port["bits"]} for name, port in ports.items()}}
+        return Design({"cells": cells, "ports": ports, "netnames": nets}, Aig(), self.GATES)
+
+    def test_a_register_keeps_its_value_without_the_enable(self):
+        design = self.design("$_DFF_P_")
+        ((_, pins),) = design.flops
+        self.assertEqual(pins["C"], 2)
+        for enable, data, state, after in ((0, 1, 0, 0), (0, 0, 1, 1), (1, 1, 0, 1), (1, 0, 1, 0)):
+            design.bits.update({3: (enable, 0), 5: (data, 0), 6: (state, 0)})
+            design.bits.pop(pins["D"], None)
+            self.assertEqual(design.value(pins["D"]), (after, 0))
+
+    def test_a_falling_edge_behind_a_gate_is_refused(self):
+        with self.assertRaises(Mismatch):
+            self.design("$_DFF_N_")
+
+    def test_logic_behind_a_gate_is_unknown(self):
+        reader = {"type": "$_NOT_", "connections": {"A": [4], "Y": [7]}}
+        self.assertEqual(self.design("$_DFF_P_", [("n", reader)]).value(7)[1], 1)
+
+    def test_the_pins_come_from_the_library(self):
+        library = pathlib.Path(__file__).resolve().parent.parent / "tests/liberty/tiny.lib"
+        self.assertEqual(clock_gates_of(library), {"ICG": ("CP", "E", "Q")})
 
 
 if __name__ == "__main__":

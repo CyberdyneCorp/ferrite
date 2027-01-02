@@ -33,7 +33,9 @@ def clocks_of(netlist):
     text = netlist.read_text()
     ports = set(re.findall(r"^\s*input\s+(?:wire\s+)?(?:\[[^]]*\]\s*)?([\w$]+)\s*;", text, re.M))
     ports |= {name for line in re.findall(r"input ([^;)]*)", text) for name in re.findall(r"[\w$]+", line)}
-    used = {name.strip() for name in re.findall(r"\.(?:CLK|CLK_N|GATE|GATE_N)\s*\(([^)]*)\)", text)}
+    used = {name.strip() for name in re.findall(r"\.(?:CLK|CLK_N)\s*\(([^)]*)\)", text)}
+    # OpenSTA knows by itself that a clock passes through a clock gate.
+    used -= {name.strip() for name in re.findall(r"\.GCLK\s*\(([^)]*)\)", text)}
     return sorted(used & ports), bool(used - ports)
 
 
@@ -73,6 +75,7 @@ def check(design, options):
                    "--output-load", "0"]
         top = options.top or (named and named.group(1))
         command += ["--top", top] if top else []
+        command += [f"--clock-gates={options.clock_gates}"] if options.clock_gates else []
         run = subprocess.run(command, capture_output=True, text=True)
         if run.returncode:
             return None, f"Ferrite failed: {run.stderr.strip().splitlines()[-1]}"
@@ -93,6 +96,7 @@ def main():
     parser.add_argument("--top")
     parser.add_argument("--liberty", type=pathlib.Path, default=LIBERTY)
     parser.add_argument("--ferrite", type=pathlib.Path, default=ROOT / "target/release/ferrite")
+    parser.add_argument("--clock-gates", type=int, metavar="N")
     parser.add_argument("--jobs", type=int, default=4)
     options = parser.parse_args()
     if not program():

@@ -1,0 +1,5 @@
+- [x] 1.1 Clock gates from the library
+- [x] 1.2 Groups of registers, and cells for them
+- [x] 1.3 Equivalence check with proofs and sabotage
+- [x] 1.4 Timing against OpenSTA, and layouts
+- [x] 1.5 Tests and documentation
